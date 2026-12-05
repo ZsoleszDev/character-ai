@@ -7,8 +7,9 @@ Indítás:  Windows: start.bat   |   Linux/macOS: ./start.sh  (vagy: python3 ser
 
 Ez a fájl:
   * elindítja a llama-servert a config.ini alapján (ha még nem fut),
-  * kiszolgálja a webes felületet (web/ mappa) a helyi hálózatra / Tailscale-re,
-  * tárolja a karaktereket, beszélgetéseket és beállításokat (data/ mappa),
+  * kiszolgálja a webes felületet (web/ mappa) a helyi hálózatra / Tailscale-re / ngrok-on,
+  * felhasználói fiókokat kezel: mindenki csak a saját karaktereit és beszélgetéseit látja,
+  * titkosítva tárolja az adatokat (data/ mappa, lásd lib/vault.py),
   * továbbítja a kéréseket a llama-server felé (streaminggel).
 
 Csak a Python szabványos könyvtárát használja – nem kell semmit telepíteni.
@@ -38,7 +39,7 @@ import time
 import urllib.parse
 import webbrowser
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(ROOT, "web")
 DATA_DIR = os.path.join(ROOT, "data")
@@ -53,6 +54,7 @@ try:
     import qrcodegen  # MIT licenc, Project Nayuki
 except Exception:  # pragma: no cover
     qrcodegen = None
+import vault  # titkosítás és felhasználói fiókok (lib/vault.py)
 
 if IS_WINDOWS:
     os.system("")  # ANSI színek bekapcsolása a Windows konzolon
@@ -140,8 +142,13 @@ class Config:
 
         self.app_host = g("app", "host", "0.0.0.0") or "0.0.0.0"
         self.app_port = int(g("app", "port", "8000") or 8000)
-        self.password = g("app", "password")
+        self.legacy_password = g("app", "password")  # régi beállítás – helyette felhasználói fiókok vannak
         self.open_browser = b("app", "open_browser", True)
+
+        self.ngrok_enabled = b("ngrok", "enabled", False)
+        self.ngrok_token = g("ngrok", "authtoken")
+        self.ngrok_url = g("ngrok", "url")
+        self.ngrok_exe = os.path.expandvars(os.path.expanduser(g("ngrok", "exe")))
 
     def exe_path(self) -> str:
         if self.llama_exe:
@@ -481,77 +488,112 @@ LLAMA = Llama(CFG)
 
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 DATA_URL_RE = re.compile(r"^data:image/(png|jpeg|jpg|webp|gif);base64,(.+)$", re.S)
+LEGACY_AVATAR_RE = re.compile(r"^/api/avatars/([A-Za-z0-9_-]{1,64})\.(png|jpg|webp|gif)")
 
 
 class Store:
-    def __init__(self, root: str) -> None:
+    """Egy felhasználó titkosított adatai (data/users/<azonosító>/).
+
+    Minden fájl a felhasználó adatkulcsával titkosított; a fájlnevek is kulcsolt lenyomatok,
+    így a mappából semmi nem olvasható ki (még az sem, hogy milyen karakterek vannak).
+    """
+
+    def __init__(self, root: str, key: bytes) -> None:
         self.root = root
+        self.key = key
+        self._names = vault.subkey(key, b"filenames")
         self.chars = os.path.join(root, "characters")
         self.chats = os.path.join(root, "chats")
         self.avatars = os.path.join(root, "avatars")
-        self.settings_path = os.path.join(root, "settings.json")
+        self.settings_path = os.path.join(root, "settings.bin")
         self.lock = threading.RLock()
         self._meta: dict[str, tuple[float, dict]] = {}
         for d in (self.chars, self.chats, self.avatars):
             os.makedirs(d, exist_ok=True)
-        self._seed()
 
-    # --- helpers
-    @staticmethod
-    def _read(path: str, default=None):
+    # --- titkosított fájlok
+    def _fname(self, kind: str, ident: str) -> str:
+        return hashlib.blake2b(f"{kind}:{ident}".encode("utf-8"), key=self._names, digest_size=16).hexdigest() + ".bin"
+
+    def _read_blob(self, path: str, kind: str) -> bytes | None:
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, ValueError):
+            with open(path, "rb") as f:
+                blob = f.read()
+        except OSError:
+            return None
+        try:
+            return vault.unseal(self.key, blob, f"{kind}/{os.path.basename(path)}".encode())
+        except vault.CryptoError:
+            say(f"[!] Sérült vagy módosított fájl, kihagyom: {path}", C_YELLOW)
+            return None
+
+    def _read(self, path: str, kind: str, default=None):
+        raw = self._read_blob(path, kind)
+        if raw is None:
+            return default
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except ValueError:
             return default
 
-    @staticmethod
-    def _write(path: str, obj) -> None:
-        tmp = f"{path}.{secrets.token_hex(4)}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(obj, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, path)
+    def _write_blob(self, path: str, kind: str, data: bytes) -> None:
+        vault.write_bytes(path, vault.seal(self.key, data, f"{kind}/{os.path.basename(path)}".encode()))
 
-    def _seed(self) -> None:
-        marker = os.path.join(self.root, ".seeded")
-        if os.path.exists(marker):
-            return
+    def _write(self, path: str, kind: str, obj) -> None:
+        self._write_blob(path, kind, json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+    def _char_path(self, cid: str) -> str:
+        return os.path.join(self.chars, self._fname("char", cid))
+
+    def _chat_path(self, cid: str) -> str:
+        return os.path.join(self.chats, self._fname("chat", cid))
+
+    def _avatar_path(self, cid: str) -> str:
+        return os.path.join(self.avatars, self._fname("avatar", cid))
+
+    # --- kezdő karakterek
+    def seed_defaults(self) -> None:
         src = os.path.join(DEFAULTS_DIR, "characters")
-        if os.path.isdir(src) and not os.listdir(self.chars):
-            for name in sorted(os.listdir(src)):
-                if name.endswith(".json"):
-                    shutil.copyfile(os.path.join(src, name), os.path.join(self.chars, name))
-        with open(marker, "w") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S"))
+        if not os.path.isdir(src):
+            return
+        now = int(time.time() * 1000)
+        for i, name in enumerate(sorted(os.listdir(src))):
+            if not name.endswith(".json"):
+                continue
+            c = vault.read_json(os.path.join(src, name))
+            if isinstance(c, dict):
+                cid = c.get("id") if ID_RE.match(str(c.get("id") or "")) else name[:-5]
+                c.setdefault("createdAt", now + i)
+                self.save_character(cid, c)
 
-    def secret(self) -> bytes:
-        p = os.path.join(self.root, ".secret")
-        with self.lock:
-            if not os.path.exists(p):
-                with open(p, "w") as f:
-                    f.write(secrets.token_hex(32))
-            with open(p) as f:
-                return f.read().strip().encode()
-
-    # --- characters
+    # --- karakterek
     def list_characters(self) -> list:
         out = []
         with self.lock:
             for name in os.listdir(self.chars):
-                if name.endswith(".json"):
-                    c = self._read(os.path.join(self.chars, name))
-                    if isinstance(c, dict) and c.get("id"):
-                        out.append(c)
+                if not name.endswith(".bin"):
+                    continue
+                c = self._read(os.path.join(self.chars, name), "char")
+                if isinstance(c, dict) and c.get("id") and self._fname("char", str(c["id"])) == name:
+                    out.append(c)
         out.sort(key=lambda c: c.get("createdAt") or 0)
         return out
 
-    def _drop_avatar_files(self, cid: str) -> None:
-        for name in os.listdir(self.avatars):
-            if name.rsplit(".", 1)[0] == cid:
-                try:
-                    os.remove(os.path.join(self.avatars, name))
-                except OSError:
-                    pass
+    def put_avatar(self, cid: str, ext: str, raw: bytes) -> None:
+        self._write_blob(self._avatar_path(cid), "avatar", ext.encode() + b"\n" + raw)
+
+    def get_avatar(self, cid: str):
+        data = self._read_blob(self._avatar_path(cid), "avatar")
+        if not data:
+            return None
+        ext, _, raw = data.partition(b"\n")
+        return ext.decode("ascii", "replace"), raw
+
+    def _drop_avatar(self, cid: str) -> None:
+        try:
+            os.remove(self._avatar_path(cid))
+        except OSError:
+            pass
 
     def save_character(self, cid: str, c: dict) -> dict:
         c["id"] = cid
@@ -566,28 +608,26 @@ class Store:
                 raw = base64.b64decode(m.group(2))
                 if len(raw) > 8 * 1024 * 1024:
                     raise ValueError("A kép túl nagy (max. 8 MB).")
-                self._drop_avatar_files(cid)
-                with open(os.path.join(self.avatars, f"{cid}.{ext}"), "wb") as f:
-                    f.write(raw)
+                self.put_avatar(cid, ext, raw)
                 c["avatar"] = f"/api/avatars/{cid}.{ext}?v={now}"
             elif not av:
-                self._drop_avatar_files(cid)
+                self._drop_avatar(cid)
                 c["avatar"] = ""
-            self._write(os.path.join(self.chars, f"{cid}.json"), c)
+            self._write(self._char_path(cid), "char", c)
         return c
 
     def delete_character(self, cid: str) -> None:
         with self.lock:
             try:
-                os.remove(os.path.join(self.chars, f"{cid}.json"))
+                os.remove(self._char_path(cid))
             except OSError:
                 pass
-            self._drop_avatar_files(cid)
+            self._drop_avatar(cid)
             for meta in self.list_chats():
                 if meta.get("characterId") == cid:
                     self.delete_chat(meta["id"])
 
-    # --- chats
+    # --- beszélgetések
     @staticmethod
     def _chat_meta(chat: dict) -> dict:
         msgs = chat.get("messages") or []
@@ -614,23 +654,22 @@ class Store:
         with self.lock:
             seen = set()
             for name in os.listdir(self.chats):
-                if not name.endswith(".json"):
+                if not name.endswith(".bin"):
                     continue
-                cid = name[:-5]
                 path = os.path.join(self.chats, name)
                 try:
                     mtime = os.path.getmtime(path)
                 except OSError:
                     continue
-                seen.add(cid)
-                cached = self._meta.get(cid)
+                seen.add(name)
+                cached = self._meta.get(name)
                 if cached and cached[0] == mtime:
                     out.append(cached[1])
                     continue
-                chat = self._read(path)
-                if isinstance(chat, dict):
+                chat = self._read(path, "chat")
+                if isinstance(chat, dict) and chat.get("id") and self._fname("chat", str(chat["id"])) == name:
                     meta = self._chat_meta(chat)
-                    self._meta[cid] = (mtime, meta)
+                    self._meta[name] = (mtime, meta)
                     out.append(meta)
             for k in list(self._meta):
                 if k not in seen:
@@ -640,7 +679,7 @@ class Store:
 
     def get_chat(self, cid: str):
         with self.lock:
-            return self._read(os.path.join(self.chats, f"{cid}.json"))
+            return self._read(self._chat_path(cid), "chat")
 
     def save_chat(self, cid: str, chat: dict):
         """Optimista zárolás: ha közben máshol (pl. telefonon) módosult, 409-et adunk vissza."""
@@ -650,30 +689,117 @@ class Store:
                 return 409, {"error": "conflict", "chat": cur}
             chat["id"] = cid
             chat["rev"] = int(chat.get("rev") or 0) + 1
-            self._write(os.path.join(self.chats, f"{cid}.json"), chat)
+            self._write(self._chat_path(cid), "chat", chat)
             return 200, {"rev": chat["rev"], "meta": self._chat_meta(chat)}
 
     def delete_chat(self, cid: str) -> None:
         with self.lock:
             try:
-                os.remove(os.path.join(self.chats, f"{cid}.json"))
+                os.remove(self._chat_path(cid))
             except OSError:
                 pass
-            self._meta.pop(cid, None)
 
-    # --- settings
+    # --- beállítások
     def get_settings(self) -> dict:
         with self.lock:
-            s = self._read(self.settings_path, {})
+            s = self._read(self.settings_path, "settings", {})
             return s if isinstance(s, dict) else {}
 
     def save_settings(self, s: dict) -> None:
         with self.lock:
-            self._write(self.settings_path, s)
+            self._write(self.settings_path, "settings", s)
+
+    # --- régi (titkosítatlan) adatok átvétele
+    def import_legacy(self, src: str) -> dict:
+        n = {"characters": 0, "chats": 0}
+        with self.lock:
+            cdir = os.path.join(src, "characters")
+            for name in sorted(os.listdir(cdir)) if os.path.isdir(cdir) else []:
+                c = vault.read_json(os.path.join(cdir, name)) if name.endswith(".json") else None
+                if not isinstance(c, dict) or not ID_RE.match(str(c.get("id") or "")):
+                    continue
+                cid = c["id"]
+                m = LEGACY_AVATAR_RE.match(str(c.get("avatar") or ""))
+                if m:
+                    p = os.path.join(src, "avatars", f"{m.group(1)}.{m.group(2)}")
+                    try:
+                        with open(p, "rb") as f:
+                            self.put_avatar(cid, m.group(2), f.read())
+                        c["avatar"] = f"/api/avatars/{cid}.{m.group(2)}?v={int(time.time() * 1000)}"
+                    except OSError:
+                        c["avatar"] = ""
+                self._write(self._char_path(cid), "char", c)
+                n["characters"] += 1
+            hdir = os.path.join(src, "chats")
+            for name in sorted(os.listdir(hdir)) if os.path.isdir(hdir) else []:
+                chat = vault.read_json(os.path.join(hdir, name)) if name.endswith(".json") else None
+                if isinstance(chat, dict) and ID_RE.match(str(chat.get("id") or "")):
+                    self._write(self._chat_path(chat["id"]), "chat", chat)
+                    n["chats"] += 1
+            s = vault.read_json(os.path.join(src, "settings.json"))
+            if isinstance(s, dict):
+                self.save_settings(s)
+        return n
 
 
-STORE = Store(DATA_DIR)
-AUTH_TOKEN = hmac.new(STORE.secret(), CFG.password.encode("utf-8"), hashlib.sha256).hexdigest() if CFG.password else ""
+LEGACY_ITEMS = ("characters", "chats", "avatars", "settings.json", ".secret", ".seeded")
+
+
+def legacy_present() -> bool:
+    """Van-e a régi verzióból titkosítatlan adat a data mappában?"""
+    for sub in ("characters", "chats", "avatars"):
+        d = os.path.join(DATA_DIR, sub)
+        if os.path.isdir(d) and any(not n.endswith(".tmp") for n in os.listdir(d)):
+            return True
+    return os.path.isfile(os.path.join(DATA_DIR, "settings.json"))
+
+
+def migrate_legacy(store: Store) -> dict | None:
+    """A régi, titkosítatlan adatok áttöltése az első (admin) fiókba, majd a régi fájlok törlése."""
+    if not legacy_present():
+        return None
+    n = store.import_legacy(DATA_DIR)
+    # Ellenőrzés: minden átkerült-e, mielőtt a régit töröljük.
+    if len(store.list_characters()) < n["characters"] or len(store.list_chats()) < n["chats"]:
+        raise RuntimeError("Az adatok áttöltése nem sikerült – a régi fájlokat nem töröltem.")
+    for item in LEGACY_ITEMS:
+        p = os.path.join(DATA_DIR, item)
+        try:
+            if os.path.isdir(p):
+                shutil.rmtree(p)
+            elif os.path.exists(p):
+                os.remove(p)
+        except OSError as e:
+            say(f"[!] Nem sikerült törölni: {p} ({e})", C_YELLOW)
+    say(f"✓ A régi adatok titkosítva átkerültek az első fiókba ({n['characters']} karakter, {n['chats']} beszélgetés).",
+        C_GREEN)
+    return n
+
+
+ACCOUNTS = vault.Accounts(DATA_DIR)
+RATE = vault.RateLimit(window=600)
+SETUP = {"code": "", "lock": threading.Lock()}
+_stores: dict[str, Store] = {}
+_stores_lock = threading.Lock()
+
+
+def user_store(uid: str, key: bytes) -> Store:
+    with _stores_lock:
+        st = _stores.get(uid)
+        if st is None or st.key != key:
+            st = Store(ACCOUNTS.user_dir(uid), key)
+            _stores[uid] = st
+        return st
+
+
+def new_setup_code() -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    raw = "".join(secrets.choice(alphabet) for _ in range(8))
+    return raw[:4] + "-" + raw[4:]
+
+
+def _norm_code(s: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(s or "").upper())
 
 
 # --------------------------------------------------------------------------- network helpers
@@ -741,6 +867,8 @@ def tailscale_info() -> dict:
 def addresses() -> list:
     port = CFG.app_port
     out = [{"kind": "local", "url": f"http://localhost:{port}"}]
+    if NGROK.url:
+        out.append({"kind": "ngrok", "url": NGROK.url})
     if CFG.app_host in ("0.0.0.0", "::", ""):
         ip = lan_ip()
         ts = tailscale_info()
@@ -790,7 +918,199 @@ def qr_terminal(text: str) -> list[str]:
     return lines
 
 
+# --------------------------------------------------------------------------- ngrok
+
+
+class Ngrok:
+    """Elérés bárhonnan: az ngrok egy állandó https://… címet ad a Mesélőnek.
+    A telefonra nem kell semmit telepíteni (szemben a Tailscale-lel)."""
+
+    HINTS = [
+        (("ERR_NGROK_4018", "authtoken", "authentication failed"),
+         "Hiányzik vagy hibás az ngrok authtoken. Másold be a config.ini-be: [ngrok] authtoken = …\n"
+         "    (https://dashboard.ngrok.com/get-started/your-authtoken)"),
+        (("ERR_NGROK_108",),
+         "Az ingyenes fiókkal egyszerre csak egy ngrok futhat – zárd be a másikat (pl. egy másik ablakban futót)."),
+        (("ERR_NGROK_334", "already online"),
+         "Ez a cím már használatban van – valószínűleg fut egy másik ngrok. Zárd be, majd indítsd újra a Mesélőt."),
+        (("ERR_NGROK_320", "ERR_NGROK_313", "ERR_NGROK_315", "is not bound", "reserved"),
+         "Ez a cím nem a te ngrok-fiókodhoz tartozik. Hagyd üresen a config.ini-ben az [ngrok] url sort\n"
+         "    (ilyenkor a fiókodhoz járó állandó, ingyenes címet használja), vagy írd be a dashboardon látható címet."),
+    ]
+
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+        self.proc: subprocess.Popen | None = None
+        self._job = None
+        self.url = ""
+        self.state = "off"  # off | missing | starting | online | error
+        self.error = ""
+        self.web_addr = "127.0.0.1:4040"
+        self._stopping = False
+
+    def exe_path(self) -> str:
+        if self.cfg.ngrok_exe:
+            return self.cfg.ngrok_exe if os.path.isfile(self.cfg.ngrok_exe) else ""
+        name = "ngrok.exe" if IS_WINDOWS else "ngrok"
+        cands = [shutil.which("ngrok") or "", os.path.join(ROOT, name)]
+        if IS_WINDOWS:
+            la = os.environ.get("LOCALAPPDATA", "")
+            cands += [os.path.join(la, "Microsoft", "WinGet", "Links", name), os.path.join(la, "ngrok", name)]
+        return next((c for c in cands if c and os.path.isfile(c)), "")
+
+    def start(self) -> None:
+        if not self.cfg.ngrok_enabled:
+            return
+        exe = self.exe_path()
+        if not exe:
+            self.state = "missing"
+            self.error = "ngrok not found"
+            say("[!] ngrok: nem találom az ngrok programot.", C_RED)
+            if IS_WINDOWS:
+                say("    Telepítsd egy parancssorban:  winget install ngrok.ngrok", C_RED)
+                say("    vagy töltsd le (https://ngrok.com/download) és tedd az ngrok.exe-t a Mesélő mappájába.", C_RED)
+            else:
+                say("    Telepítsd: https://ngrok.com/download (vagy add meg az útvonalát: [ngrok] exe = …)", C_RED)
+            return
+        self._launch(exe, "--url")
+
+    def _cmd(self, exe: str, flag: str) -> list[str]:
+        host = "127.0.0.1" if CFG.app_host in ("0.0.0.0", "::", "") else CFG.app_host
+        cmd = [exe, "http", f"{host}:{CFG.app_port}", "--log", "stdout", "--log-format", "json"]
+        u = self.cfg.ngrok_url.strip().rstrip("/")
+        if u:
+            if flag == "--url":
+                cmd.append("--url=" + (u if "://" in u else "https://" + u))
+            else:  # régebbi ngrok verziók
+                cmd.append("--domain=" + re.sub(r"^\w+://", "", u))
+        return cmd
+
+    def _launch(self, exe: str, flag: str) -> None:
+        env = os.environ.copy()
+        if self.cfg.ngrok_token:
+            env["NGROK_AUTHTOKEN"] = self.cfg.ngrok_token
+        say("▶ ngrok indítása (elérés bárhonnan)…", C_CYAN)
+        try:
+            self.proc = subprocess.Popen(self._cmd(exe, flag), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                         stdin=subprocess.DEVNULL, env=env, cwd=ROOT,
+                                         creationflags=0x08000000 if IS_WINDOWS else 0)  # CREATE_NO_WINDOW
+        except OSError as e:
+            self.state, self.error = "error", str(e)
+            say(f"[!] Nem sikerült elindítani az ngrok-ot: {e}", C_RED)
+            return
+        if IS_WINDOWS:
+            self._job = _win_kill_on_close_job(self.proc)
+        self.state = "starting"
+        threading.Thread(target=self._pump, args=(exe, flag, self.proc), daemon=True).start()
+        threading.Thread(target=self._poll_api, args=(self.proc,), daemon=True).start()
+
+    def _set_url(self, url: str) -> None:
+        url = url.strip().rstrip("/")
+        if not url.startswith("https://") or self.url == url:
+            return
+        self.url, self.state, self.error = url, "online", ""
+        say()
+        say(f"🌍 Bárhonnan elérhető (ngrok):  {url}", C_GREEN + C_BOLD)
+        say("  Olvasd be a telefonoddal – mobilneten is működik, a telefonra nem kell semmit telepíteni:", C_DIM)
+        for line in qr_terminal(url):
+            say("    " + line)
+        say("  (Első megnyitáskor az ngrok egy figyelmeztető oldalt mutat – ott koppints a „Visit Site” gombra.)", C_DIM)
+        say()
+
+    def _pump(self, exe: str, flag: str, proc: subprocess.Popen) -> None:
+        tail: list[str] = []
+        try:
+            for raw in iter(proc.stdout.readline, b""):  # type: ignore[union-attr]
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                tail = (tail + [line])[-40:]
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    d = None
+                if not isinstance(d, dict):
+                    if "ERR_NGROK" in line or line.upper().startswith("ERROR"):
+                        self.error = line[:300]
+                    continue
+                msg = str(d.get("msg") or "")
+                if d.get("obj") == "web" and d.get("addr"):
+                    self.web_addr = str(d["addr"]).replace("0.0.0.0", "127.0.0.1")
+                url = d.get("url")
+                if isinstance(url, str) and ("tunnel" in msg or "endpoint" in msg or d.get("obj") == "tunnels"):
+                    self._set_url(url)
+                if d.get("lvl") in ("eror", "crit", "error"):
+                    self.error = str(d.get("err") or msg)[:300]
+        except (OSError, ValueError):
+            pass
+        code = proc.wait()
+        if self._stopping or proc is not self.proc:
+            return
+        text = "\n".join(tail) + "\n" + self.error
+        if flag == "--url" and self.cfg.ngrok_url and "unknown flag" in text:
+            return self._launch(exe, "--domain")
+        self.state, self.url = "error", ""
+        say()
+        say(f"[!] Az ngrok leállt (kilépési kód: {code}).", C_RED)
+        hint = next((h for keys, h in self.HINTS if any(k.lower() in text.lower() for k in keys)), "")
+        if hint:
+            say("    " + hint, C_YELLOW)
+        if self.error:
+            say("    " + self.error.replace("\n", " ")[:300], C_DIM)
+        say("    A Mesélő otthon (Wi-Fi) továbbra is működik.", C_DIM)
+
+    def _poll_api(self, proc: subprocess.Popen) -> None:
+        """Tartalék: ha a naplóból nem derülne ki a cím, az ngrok helyi API-jából kérdezzük le."""
+        for _ in range(30):
+            time.sleep(2)
+            if self.url or proc.poll() is not None or proc is not self.proc:
+                return
+            try:
+                host, _, port = self.web_addr.rpartition(":")
+                conn = http.client.HTTPConnection(host or "127.0.0.1", int(port or 4040), timeout=2)
+                conn.request("GET", "/api/tunnels")
+                d = json.loads(conn.getresponse().read().decode("utf-8", "replace"))
+                conn.close()
+                for tnl in d.get("tunnels") or []:
+                    pu = str(tnl.get("public_url") or "")
+                    if pu.startswith("https://"):
+                        self._set_url(pu)
+                        return
+            except Exception:
+                pass
+
+    def stop(self) -> None:
+        self._stopping = True
+        p, self.proc = self.proc, None
+        job, self._job = self._job, None
+        if job:
+            try:
+                import ctypes
+
+                ctypes.windll.kernel32.TerminateJobObject(job, 0)
+                return
+            except Exception:
+                pass
+        if p and p.poll() is None:
+            try:
+                p.terminate()
+                p.wait(timeout=5)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+
+
+NGROK = Ngrok(CFG)
+
+
 # --------------------------------------------------------------------------- HTTP
+
+
+COOKIE = "meselo_s"
+COOKIE_MAX_AGE = 400 * 24 * 3600
+_UNSET = object()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -806,11 +1126,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.security_headers()
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
+
+    def security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
 
     def send_json(self, code: int, obj, headers: dict | None = None) -> None:
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -824,20 +1150,44 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise ValueError("Túl nagy kérés.")
         return self.rfile.read(n) if n else b""
 
-    def read_json(self):
-        raw = self.read_body()
+    def read_json(self, limit: int = 32 * 1024 * 1024):
+        raw = self.read_body(limit)
         return json.loads(raw.decode("utf-8")) if raw else None
 
-    # --- auth
-    def authed(self) -> bool:
-        if not CFG.password:
-            return True
-        cookie = self.headers.get("Cookie") or ""
-        for part in cookie.split(";"):
-            k, _, v = part.strip().partition("=")
-            if k == "meselo_auth" and hmac.compare_digest(v, AUTH_TOKEN):
-                return True
-        return False
+    # --- kliens és munkamenet
+    def _from_proxy(self) -> bool:
+        """A kérés a gépen futó ngrok-on (vagy más helyi proxyn) keresztül jött?"""
+        peer = self.client_address[0]
+        return (peer.startswith("127.") or peer in ("::1", "::ffff:127.0.0.1")) and bool(self.headers.get("X-Forwarded-For"))
+
+    def client_ip(self) -> str:
+        if self._from_proxy():
+            return (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()[:64] or self.client_address[0]
+        return self.client_address[0]
+
+    def cookie(self, value: str, max_age: int) -> str:
+        c = f"{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax"
+        if self._from_proxy() and (self.headers.get("X-Forwarded-Proto") or "").lower() == "https":
+            c += "; Secure"
+        return c
+
+    def session(self):
+        """(felhasználó, adatkulcs, munkamenet-azonosító) – vagy None, ha nincs bejelentkezve."""
+        if self._sess is _UNSET:
+            tok = ""
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == COOKIE:
+                    tok = v
+            self._sess = ACCOUNTS.resolve(tok, self.client_ip()) if tok else None
+        return self._sess
+
+    def login_response(self, u: dict, dk: bytes, extra: dict | None = None) -> None:
+        agent = self.headers.get("User-Agent") or ""
+        _, token = ACCOUNTS.new_session(u["id"], dk, agent, self.client_ip())
+        body = {"ok": True, "user": {"id": u["id"], "name": u["name"], "admin": bool(u.get("admin"))}}
+        body.update(extra or {})
+        self.send_json(200, body, {"Set-Cookie": self.cookie(token, COOKIE_MAX_AGE)})
 
     # --- dispatch
     def do_HEAD(self):
@@ -856,6 +1206,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._dispatch("DELETE")
 
     def _dispatch(self, method: str) -> None:
+        self._sess = _UNSET
         try:
             url = urllib.parse.urlsplit(self.path)
             path = urllib.parse.unquote(url.path)
@@ -864,6 +1215,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if method != "GET":
                     return self.send_json(405, {"error": "method not allowed"})
                 return self.serve_static(path)
+            if method != "GET" and self.headers.get("X-Meselo") != "1":
+                # Más weboldalak nem küldhetnek kérést a nevedben (CSRF-védelem).
+                return self.send_json(403, {"error": "forbidden"})
             self.api(method, path[5:].strip("/").split("/"), query)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -903,26 +1257,134 @@ class Handler(http.server.BaseHTTPRequestHandler):
         head = parts[0] if parts else ""
         arg = parts[1] if len(parts) > 1 else ""
 
-        # Nyilvános végpontok
+        # ---- nyilvános végpontok
         if head == "status" and method == "GET":
-            if not self.authed():
-                return self.send_json(200, {"auth_required": True, "authed": False, "version": VERSION})
+            sess = self.session()
+            if not sess:
+                first = not ACCOUNTS.has_users()
+                return self.send_json(200, {"authed": False, "setup": first, "legacy": first and legacy_present(),
+                                            "version": VERSION})
+            u = sess[0]
             d = LLAMA.status()
-            d.update({"auth_required": bool(CFG.password), "authed": True, "version": VERSION})
+            d.update({"authed": True, "version": VERSION,
+                      "user": {"id": u["id"], "name": u["name"], "admin": bool(u.get("admin"))}})
             return self.send_json(200, d)
-        if head == "login" and method == "POST":
-            body = self.read_json() or {}
-            if CFG.password and hmac.compare_digest(str(body.get("password", "")), CFG.password):
-                cookie = f"meselo_auth={AUTH_TOKEN}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"
-                return self.send_json(200, {"ok": True}, {"Set-Cookie": cookie})
-            time.sleep(1.0)
-            return self.send_json(403, {"error": "bad password"})
 
-        if not self.authed():
-            return self.send_json(401, {"error": "auth required"})
+        if head == "setup" and method == "POST":
+            ip = self.client_ip()
+            wait = RATE.wait_for({"setup:" + ip: 8, "setup": 30})
+            if wait:
+                return self.send_json(429, {"error": "too_many", "wait": wait})
+            body = self.read_json(64 * 1024) or {}
+            with SETUP["lock"]:
+                if ACCOUNTS.has_users():
+                    return self.send_json(409, {"error": "already_set_up"})
+                if not SETUP["code"] or not hmac.compare_digest(_norm_code(body.get("code")), _norm_code(SETUP["code"])):
+                    RATE.fail("setup:" + ip, "setup")
+                    time.sleep(0.5)
+                    return self.send_json(403, {"error": "bad_code"})
+                try:
+                    u, dk = ACCOUNTS.create(str(body.get("name") or ""), str(body.get("password") or ""), admin=True)
+                except vault.AuthError as e:
+                    return self.send_json(400, {"error": str(e)})
+                st = user_store(u["id"], dk)
+                migrated = migrate_legacy(st)
+                if not migrated:
+                    st.seed_defaults()
+                SETUP["code"] = ""
+            say(f"✓ Fiók létrehozva: {u['name']} (admin)", C_GREEN)
+            return self.login_response(u, dk, {"migrated": migrated})
+
+        if head == "login" and method == "POST":
+            body = self.read_json(64 * 1024) or {}
+            name, password = str(body.get("name") or ""), str(body.get("password") or "")
+            ip = self.client_ip()
+            keys = {"ip:" + ip: 8, "user:" + vault.name_key(name): 20}
+            wait = RATE.wait_for(keys)
+            if wait:
+                return self.send_json(429, {"error": "too_many", "wait": wait})
+            res = ACCOUNTS.verify(name, password) if name and password else None
+            if not res:
+                RATE.fail(*keys)
+                time.sleep(0.4)
+                return self.send_json(403, {"error": "bad_login"})
+            RATE.clear("user:" + vault.name_key(name))
+            return self.login_response(*res)
 
         if head == "logout" and method == "POST":
-            return self.send_json(200, {"ok": True}, {"Set-Cookie": "meselo_auth=; Path=/; Max-Age=0"})
+            sess = self.session()
+            if sess:
+                ACCOUNTS.end_session(sess[2])
+            return self.send_json(200, {"ok": True}, {"Set-Cookie": self.cookie("", 0)})
+
+        # ---- innentől csak bejelentkezve
+        sess = self.session()
+        if not sess:
+            return self.send_json(401, {"error": "auth required"})
+        user, dk, sid = sess
+        store = user_store(user["id"], dk)
+
+        # Saját fiók
+        if head == "account":
+            if arg == "sessions":
+                target = parts[2] if len(parts) > 2 else ""
+                if method == "GET":
+                    out = ACCOUNTS.list_sessions(user["id"])
+                    for s in out:
+                        s["current"] = s["id"] == sid
+                    return self.send_json(200, out)
+                if method == "DELETE" and not target:  # kijelentkezés minden más eszközről
+                    return self.send_json(200, {"ended": ACCOUNTS.end_sessions(user["id"], keep=sid)})
+                if method == "DELETE":
+                    if not any(s["id"] == target for s in ACCOUNTS.list_sessions(user["id"])):
+                        return self.send_json(404, {"error": "not_found"})
+                    ACCOUNTS.end_session(target)
+                    return self.send_json(200, {"ok": True})
+            if arg == "password" and method == "POST":
+                body = self.read_json() or {}
+                key = "user:" + vault.name_key(user["name"])
+                wait = RATE.wait_for({key: 20})
+                if wait:
+                    return self.send_json(429, {"error": "too_many", "wait": wait})
+                try:
+                    ACCOUNTS.change_password(user["id"], str(body.get("old") or ""), str(body.get("new") or ""))
+                except vault.AuthError as e:
+                    if str(e) == "bad_password":
+                        RATE.fail(key)
+                    return self.send_json(400, {"error": str(e)})
+                ended = ACCOUNTS.end_sessions(user["id"], keep=sid)
+                return self.send_json(200, {"ok": True, "ended": ended})
+
+        # Felhasználók kezelése (csak admin)
+        if head == "users":
+            if not user.get("admin"):
+                return self.send_json(403, {"error": "admin_only"})
+            if method == "GET" and not arg:
+                return self.send_json(200, ACCOUNTS.list_public())
+            if method == "POST" and not arg:
+                body = self.read_json() or {}
+                try:
+                    nu, ndk = ACCOUNTS.create(str(body.get("name") or ""), str(body.get("password") or ""),
+                                              admin=bool(body.get("admin")))
+                except vault.AuthError as e:
+                    return self.send_json(400, {"error": str(e)})
+                user_store(nu["id"], ndk).seed_defaults()
+                say(f"✓ Új felhasználó: {nu['name']}", C_GREEN)
+                return self.send_json(200, ACCOUNTS.public(nu))
+            if arg and method in ("PUT", "DELETE"):
+                if arg == user["id"]:
+                    return self.send_json(400, {"error": "self"})
+                try:
+                    if method == "DELETE":
+                        ACCOUNTS.delete(arg)
+                        with _stores_lock:
+                            _stores.pop(arg, None)
+                    else:
+                        body = self.read_json() or {}
+                        ACCOUNTS.set_admin(arg, bool(body.get("admin")))
+                except vault.AuthError as e:
+                    return self.send_json(400, {"error": str(e)})
+                return self.send_json(200, {"ok": True})
 
         # LLM proxy
         if head == "llm" and arg == "chat" and method == "POST":
@@ -931,7 +1393,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # Karakterek
         if head == "characters":
             if method == "GET" and not arg:
-                return self.send_json(200, STORE.list_characters())
+                return self.send_json(200, store.list_characters())
             if not ID_RE.match(arg):
                 return self.send_json(400, {"error": "bad id"})
             if method == "PUT":
@@ -939,64 +1401,62 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     return self.send_json(400, {"error": "bad body"})
                 try:
-                    return self.send_json(200, STORE.save_character(arg, body))
+                    return self.send_json(200, store.save_character(arg, body))
                 except ValueError as e:
                     return self.send_json(400, {"error": str(e)})
             if method == "DELETE":
-                STORE.delete_character(arg)
+                store.delete_character(arg)
                 return self.send_json(200, {"ok": True})
 
         if head == "avatars" and method == "GET":
-            name = arg.split("?")[0]
-            if not re.match(r"^[A-Za-z0-9_-]{1,64}\.(png|jpg|webp|gif)$", name):
+            m = re.match(r"^([A-Za-z0-9_-]{1,64})\.(png|jpg|webp|gif)$", arg)
+            av = store.get_avatar(m.group(1)) if m else None
+            if not av:
                 return self.send_json(404, {"error": "not found"})
-            p = os.path.join(STORE.avatars, name)
-            if not os.path.isfile(p):
-                return self.send_json(404, {"error": "not found"})
-            with open(p, "rb") as f:
-                data = f.read()
-            ctype = mimetypes.guess_type(p)[0] or "image/jpeg"
-            return self.send_bytes(200, data, ctype, {"Cache-Control": "private, max-age=31536000, immutable"})
+            ext, data = av
+            ctype = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}.get(ext, "image/jpeg")
+            return self.send_bytes(200, data, ctype, {"Cache-Control": "private, max-age=604800"})
 
         # Beszélgetések
         if head == "chats":
             if method == "GET" and not arg:
-                return self.send_json(200, STORE.list_chats())
+                return self.send_json(200, store.list_chats())
             if not ID_RE.match(arg):
                 return self.send_json(400, {"error": "bad id"})
             if method == "GET":
-                chat = STORE.get_chat(arg)
+                chat = store.get_chat(arg)
                 return self.send_json(200, chat) if chat else self.send_json(404, {"error": "not found"})
             if method == "PUT":
                 body = self.read_json()
                 if not isinstance(body, dict):
                     return self.send_json(400, {"error": "bad body"})
-                code, res = STORE.save_chat(arg, body)
+                code, res = store.save_chat(arg, body)
                 return self.send_json(code, res)
             if method == "DELETE":
-                STORE.delete_chat(arg)
+                store.delete_chat(arg)
                 return self.send_json(200, {"ok": True})
 
         # Beállítások
         if head == "settings":
             if method == "GET":
-                return self.send_json(200, STORE.get_settings())
+                return self.send_json(200, store.get_settings())
             if method == "PUT":
                 body = self.read_json()
                 if isinstance(body, dict):
-                    STORE.save_settings(body)
+                    store.save_settings(body)
                     return self.send_json(200, {"ok": True})
                 return self.send_json(400, {"error": "bad body"})
 
         # Telefonos elérés
         if head == "addresses" and method == "GET":
-            return self.send_json(200, {"addresses": addresses(), "port": CFG.app_port})
+            return self.send_json(200, {"addresses": addresses(), "port": CFG.app_port,
+                                        "ngrok": {"enabled": CFG.ngrok_enabled, "state": NGROK.state, "error": NGROK.error}})
         if head == "qr" and method == "GET":
             text = (query.get("text") or [""])[0][:500]
             svg = qr_svg(text) if text else ""
             if not svg:
                 return self.send_json(404, {"error": "qr unavailable"})
-            return self.send_bytes(200, svg.encode(), "image/svg+xml; charset=utf-8", {"Cache-Control": "max-age=3600"})
+            return self.send_bytes(200, svg.encode(), "image/svg+xml; charset=utf-8", {"Cache-Control": "private, max-age=3600"})
 
         return self.send_json(404, {"error": "not found"})
 
@@ -1017,6 +1477,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Accel-Buffering", "no")
         self.send_header("Connection", "close")
+        self.security_headers()
         self.end_headers()
         self.close_connection = True
         try:
@@ -1056,20 +1517,21 @@ def banner() -> None:
 
 def print_addresses() -> None:
     addrs = addresses()
-    labels = {"local": "Ezen a gépen", "lan": "Telefonról (ugyanazon a Wi-Fi-n)", "tailscale": "Telefonról bárhonnan (Tailscale)"}
+    labels = {"local": "Ezen a gépen", "lan": "Telefonról (ugyanazon a Wi-Fi-n)", "tailscale": "Telefonról bárhonnan (Tailscale)",
+              "ngrok": "Telefonról bárhonnan (ngrok)"}
     say("  Megnyitás:", C_BOLD)
     for a in addrs:
         say(f"   • {labels.get(a['kind'], a['kind']):<34} {a['url']}", C_CYAN)
+    if CFG.ngrok_enabled:
+        say(f"   • {'Telefonról bárhonnan (ngrok)':<34} indul… (a címe hamarosan megjelenik)", C_CYAN)
     phone = next((a for a in addrs if a["kind"] == "tailscale"), None) or next((a for a in addrs if a["kind"] == "lan"), None)
     if phone:
         say()
         say(f"  Olvasd be a telefonoddal ({phone['url']}):", C_DIM)
         for line in qr_terminal(phone["url"]):
             say("    " + line)
-    if CFG.password:
-        say("  🔒 Jelszóvédelem bekapcsolva.", C_DIM)
-    elif any(a["kind"] != "local" for a in addrs):
-        say("  Tipp: a config.ini-ben jelszót is beállíthatsz ([app] → password).", C_DIM)
+    if CFG.legacy_password:
+        say("  Megjegyzés: a config.ini [app] password sora már nem kell – mostantól felhasználói fiókok vannak.", C_DIM)
     say()
 
 
@@ -1097,9 +1559,22 @@ def main() -> None:
 
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print_addresses()
+    open_url = f"http://localhost:{CFG.app_port}/"
+    if not ACCOUNTS.has_users():
+        SETUP["code"] = new_setup_code()
+        open_url += "#setup=" + SETUP["code"]
+        say("  ★ Első indítás: hozd létre a fiókodat a böngészőben.", C_YELLOW + C_BOLD)
+        say(f"    Beállító kód: {SETUP['code']}   (a magától megnyíló böngészőben már be van írva)", C_YELLOW)
+        if legacy_present():
+            say("    A meglévő karaktereid és beszélgetéseid ebbe az első fiókba kerülnek át, titkosítva.", C_DIM)
+        say()
+    else:
+        say(f"  🔒 Felhasználói fiókok: {len(ACCOUNTS.users)} · az adatok titkosítva vannak a data mappában.", C_DIM)
+        say()
+    NGROK.start()
     LLAMA.start()
     if CFG.open_browser:
-        threading.Timer(1.0, lambda: webbrowser.open(f"http://localhost:{CFG.app_port}")).start()
+        threading.Timer(1.0, lambda: webbrowser.open(open_url)).start()
     try:
         while True:
             time.sleep(1)
@@ -1109,7 +1584,12 @@ def main() -> None:
         say()
         say("Leállítás…", C_DIM)
         server.shutdown()
+        NGROK.stop()
         LLAMA.stop()
+        try:
+            ACCOUNTS.flush()
+        except OSError:
+            pass
         flush_out()
 
 

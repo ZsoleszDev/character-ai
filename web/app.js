@@ -68,6 +68,9 @@ const ICONS = {
   logout: '<path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/>',
   play: '<path d="M6 4l14 8-14 8z" fill="currentColor"/>',
   branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 01-9 9"/>',
+  key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L21 2M16 7l3 3M18.5 4.5l2 2"/>',
+  users: '<path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>',
 };
 
 function icon(name, cls = '') {
@@ -283,8 +286,12 @@ class ApiError extends Error {
   constructor(msg, status, data) { super(msg); this.status = status; this.data = data; }
 }
 
+// Minden kéréshez: CSRF-védelem (X-Meselo) + az ngrok ingyenes figyelmeztető oldalának átugrása.
+const XH = { 'X-Meselo': '1', 'ngrok-skip-browser-warning': '1' };
+const xfetch = (url, opt = {}) => fetch(url, { ...opt, headers: { ...XH, ...(opt.headers || {}) } });
+
 async function api(method, path, body) {
-  const opt = { method, headers: {} };
+  const opt = { method, headers: { ...XH } };
   if (body !== undefined) {
     opt.headers['Content-Type'] = 'application/json';
     opt.body = JSON.stringify(body);
@@ -298,7 +305,7 @@ async function api(method, path, body) {
   const txt = await r.text();
   let data = null;
   try { data = txt ? JSON.parse(txt) : null; } catch { /* nem JSON */ }
-  if (r.status === 401) {
+  if (r.status === 401 && !path.startsWith('/api/login') && !path.startsWith('/api/setup')) {
     showLogin();
     throw new ApiError('auth', 401, data);
   }
@@ -444,9 +451,10 @@ let statusTimer = null;
 async function pollStatus() {
   clearTimeout(statusTimer);
   try {
-    const r = await fetch('/api/status', { cache: 'no-store' });
+    const r = await xfetch('/api/status', { cache: 'no-store' });
     S.status = await r.json();
     S.offline = false;
+    if (S.status.authed === false && S.settings) { showLogin(); return; } // pl. kijelentkeztettek egy másik eszközről
   } catch {
     S.offline = true;
   }
@@ -598,7 +606,7 @@ async function duplicateChar(c) {
   copy.name = t('char.copyOf', { name: c.name });
   delete copy.createdAt;
   if (c.avatar) {
-    try { copy.avatar = await blobToDataURL(await (await fetch(c.avatar)).blob()); } catch { copy.avatar = ''; }
+    try { copy.avatar = await blobToDataURL(await (await xfetch(c.avatar)).blob()); } catch { copy.avatar = ''; }
   }
   const saved = await api('PUT', '/api/characters/' + copy.id, copy);
   S.chars.push(saved);
@@ -1280,7 +1288,7 @@ async function generate(chat, mode) {
     if (stick) box.scrollTop = box.scrollHeight;
   };
   try {
-    const r = await fetch('/api/llm/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req.body), signal: ac.signal });
+    const r = await xfetch('/api/llm/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req.body), signal: ac.signal });
     if (r.status === 401) { showLogin(); throw new Error('auth'); }
     if (!r.ok) throw new Error(await errorFromResponse(r));
     await readSSE(r, (j) => {
@@ -1503,7 +1511,9 @@ function viewSettings() {
   api('GET', '/api/addresses').then((r) => {
     const remote = r.addresses.filter((a) => a.kind !== 'local');
     const local = r.addresses.find((a) => a.kind === 'local');
+    const ng = r.ngrok || {};
     phoneBox.replaceChildren(...[
+      ng.enabled && ng.state !== 'online' ? h('p', { class: 'hint warn' }, ng.state === 'starting' ? t('set.ngrokStarting') : t('set.ngrokError', { err: ng.error || ng.state })) : null,
       remote.length ? h('div', { class: 'qr-row' }, remote.map((a) => h('div', { class: 'qr-card' },
         h('img', { src: '/api/qr?text=' + encodeURIComponent(a.url), alt: 'QR', width: 168, height: 168 }),
         h('div', { class: 'qr-label' }, t('set.addr.' + a.kind)),
@@ -1518,6 +1528,8 @@ function viewSettings() {
   const page = h('div', { class: 'page' },
     topbar({ back: '#/', title: t('set.title') }),
     h('main', { class: 'container narrow settings' },
+      accountSection(),
+      S.status.user && S.status.user.admin ? usersSection() : null,
       h('section', { class: 'card' },
         h('h2', null, icon('user'), t('set.persona')),
         field(t('set.personaName'), h('input', { class: 'input', value: st.persona.name, placeholder: t('set.personaNamePh'),
@@ -1572,12 +1584,147 @@ function viewSettings() {
           (v) => { store.set('fontSize', v); applyUiPrefs(); })),
         h('div', { class: 'toggle-row' },
           h('div', null, h('div', null, t('set.enterSends')), h('div', { class: 'hint' }, t('set.enterSendsHint'))),
-          toggle(store.get('enterSends', !isTouch), (v) => store.set('enterSends', v))),
-        S.status.auth_required ? h('button', { class: 'btn ghost sm', onclick: async () => { await api('POST', '/api/logout'); location.reload(); } }, icon('logout'), t('set.logout')) : null),
+          toggle(store.get('enterSends', !isTouch), (v) => store.set('enterSends', v)))),
 
       h('p', { class: 'about' }, t('set.about', { v: S.status.version || '' }))));
   mount(page, 'settings');
   page.querySelectorAll('textarea').forEach((ta) => { autosize(ta, 0.4); ta.addEventListener('input', () => autosize(ta, 0.4)); });
+}
+
+function accountSection() {
+  const u = S.status.user || {};
+  return h('section', { class: 'card' },
+    h('h2', null, icon('lock'), t('acc.title')),
+    h('div', { class: 'acc-row' },
+      avatarEl({ name: u.name || '?' }, 'sm'),
+      h('div', { class: 'grow' },
+        h('div', { class: 'acc-name' }, u.name || '', u.admin ? h('span', { class: 'badge' }, t('acc.admin')) : null),
+        h('div', { class: 'hint' }, t('acc.encrypted')))),
+    h('div', { class: 'row wrap acc-actions' },
+      h('button', { class: 'btn ghost sm', onclick: changePasswordSheet }, icon('key'), t('acc.changePw')),
+      h('button', { class: 'btn ghost sm', onclick: devicesSheet }, icon('phone'), t('acc.devices')),
+      h('button', { class: 'btn ghost sm', onclick: logout }, icon('logout'), t('set.logout'))));
+}
+
+function changePasswordSheet() {
+  const old = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', placeholder: t('acc.oldPw') });
+  const pw = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: t('acc.newPw') });
+  const pw2 = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: t('acc.newPw2') });
+  const err = h('div', { class: 'hint err' });
+  const save = async () => {
+    err.textContent = '';
+    if (pw.value !== pw2.value) { err.textContent = t('err.mismatch'); return; }
+    try {
+      await api('POST', '/api/account/password', { old: old.value, new: pw.value });
+      s.close();
+      toast(t('acc.pwChanged'));
+    } catch (e) { err.textContent = authErrText(e); }
+  };
+  const s = sheet({
+    title: t('acc.changePw'),
+    body: h('form', { class: 'col gap', onsubmit: (e) => { e.preventDefault(); save(); } }, old, pw, pw2,
+      h('p', { class: 'hint' }, t('acc.pwHint')), err, h('button', { type: 'submit', hidden: true })),
+    actions: [h('button', { class: 'btn ghost', onclick: () => s.close() }, t('common.cancel')),
+      h('button', { class: 'btn primary', onclick: save }, t('common.save'))],
+  });
+  setTimeout(() => old.focus(), 60);
+}
+
+function deviceName(agent) {
+  const a = agent || '';
+  const os = /iPhone|iPad/.test(a) ? 'iPhone/iPad' : /Android/.test(a) ? 'Android' : /Windows/.test(a) ? 'Windows' : /Mac OS/.test(a) ? 'Mac' : /Linux/.test(a) ? 'Linux' : '';
+  const br = /Edg\//.test(a) ? 'Edge' : /SamsungBrowser/.test(a) ? 'Samsung Internet' : /Firefox\//.test(a) ? 'Firefox' : /Chrome\//.test(a) ? 'Chrome' : /Safari\//.test(a) ? 'Safari' : '';
+  return [br, os].filter(Boolean).join(' · ') || t('acc.unknownDevice');
+}
+
+async function devicesSheet() {
+  const list = h('div', { class: 'dev-list' }, h('span', { class: 'spin' }));
+  const render = async () => {
+    try {
+      const rows = await api('GET', '/api/account/sessions');
+      list.replaceChildren(...rows.map((d) => h('div', { class: 'dev-row' },
+        icon(/iPhone|Android|Mobile/.test(d.agent) ? 'phone' : 'globe'),
+        h('div', { class: 'grow' },
+          h('div', null, deviceName(d.agent), d.current ? h('span', { class: 'badge' }, t('acc.thisDevice')) : null),
+          h('div', { class: 'hint' }, `${ago(d.seen * 1000)}${d.ip ? ' · ' + d.ip : ''}`)),
+        d.current ? null : iconBtn('x', async () => { await api('DELETE', '/api/account/sessions/' + d.id); render(); }, t('acc.revoke')))));
+    } catch (e) { list.replaceChildren(h('p', { class: 'hint err' }, authErrText(e))); }
+  };
+  render();
+  sheet({
+    title: t('acc.devices'),
+    body: list,
+    actions: [h('button', { class: 'btn ghost', onclick: async () => {
+      const r = await api('DELETE', '/api/account/sessions');
+      toast(t('acc.loggedOutOthers', { n: r.ended }));
+      render();
+    } }, icon('logout'), t('acc.logoutOthers'))],
+  });
+}
+
+function usersSection() {
+  const box = h('div', { class: 'user-list' }, h('span', { class: 'spin' }));
+  const me = S.status.user || {};
+  const render = async () => {
+    try {
+      const users = await api('GET', '/api/users');
+      box.replaceChildren(...users.map((u) => h('div', { class: 'user-row' },
+        avatarEl({ name: u.name }, 'sm'),
+        h('div', { class: 'grow' },
+          h('div', null, u.name, u.admin ? h('span', { class: 'badge' }, t('acc.admin')) : null, u.id === me.id ? h('span', { class: 'dim' }, ' · ' + t('users.you')) : null),
+          h('div', { class: 'hint' }, u.lastSeen ? t('users.lastSeen', { ago: ago(u.lastSeen * 1000) }) : t('users.never'))),
+        u.id === me.id ? null : iconBtn('more', () => actionSheet(u.name, [
+          { icon: 'key', label: u.admin ? t('users.unmakeAdmin') : t('users.makeAdminShort'), onClick: async () => {
+            try { await api('PUT', '/api/users/' + u.id, { admin: !u.admin }); render(); } catch (e) { toast(authErrText(e), 'err'); }
+          } },
+          { icon: 'trash', label: t('users.delete'), danger: true, onClick: async () => {
+            if (!(await confirmDialog(t('users.deleteConfirm', { name: u.name }), { ok: t('common.delete'), danger: true }))) return;
+            try { await api('DELETE', '/api/users/' + u.id); toast(t('users.deleted', { name: u.name })); render(); } catch (e) { toast(authErrText(e), 'err'); }
+          } },
+        ]), t('common.more')))));
+    } catch (e) { box.replaceChildren(h('p', { class: 'hint err' }, authErrText(e))); }
+  };
+  render();
+  return h('section', { class: 'card' },
+    h('h2', null, icon('users'), t('users.title')),
+    h('p', { class: 'hint' }, t('users.hint')),
+    box,
+    h('button', { class: 'btn ghost sm', onclick: () => addUserSheet(render) }, icon('plus'), t('users.add')),
+    h('p', { class: 'hint' }, t('users.forgotHint')));
+}
+
+function addUserSheet(onDone) {
+  const name = h('input', { class: 'input', autocomplete: 'off', autocapitalize: 'none', placeholder: t('login.name') });
+  const pw = h('input', { class: 'input', type: 'text', autocomplete: 'off', placeholder: t('login.password'), value: genPassword() });
+  let admin = false;
+  const err = h('div', { class: 'hint err' });
+  const save = async () => {
+    err.textContent = '';
+    try {
+      const u = await api('POST', '/api/users', { name: name.value.trim(), password: pw.value, admin });
+      s.close();
+      toast(t('users.added', { name: u.name }));
+      onDone();
+    } catch (e) { err.textContent = authErrText(e); }
+  };
+  const s = sheet({
+    title: t('users.add'),
+    body: h('div', { class: 'col gap' },
+      field(t('login.name'), name),
+      field(t('users.initialPw'), h('div', { class: 'row' }, pw, iconBtn('refresh', () => { pw.value = genPassword(); }, t('users.genPw')), iconBtn('copy', () => copyText(pw.value), t('msg.copy'))), t('users.initialPwHint')),
+      h('div', { class: 'toggle-row' }, h('div', null, t('users.makeAdmin')), toggle(false, (v) => { admin = v; })),
+      err),
+    actions: [h('button', { class: 'btn ghost', onclick: () => s.close() }, t('common.cancel')),
+      h('button', { class: 'btn primary', onclick: save }, icon('plus'), t('users.addBtn'))],
+  });
+  setTimeout(() => name.focus(), 60);
+}
+
+function genPassword() {
+  const abc = 'abcdefghijkmnpqrstuvwxyz23456789';
+  const r = crypto.getRandomValues(new Uint32Array(12));
+  const p = Array.from(r, (x) => abc[x % abc.length]).join('');
+  return `${p.slice(0, 4)}-${p.slice(4, 8)}-${p.slice(8)}`;
 }
 
 // =========================================================================== importálás / exportálás
@@ -1711,7 +1858,7 @@ async function exportChar(c) {
   const base = (c.name || 'karakter').replace(/[\\/:*?"<>|]+/g, '_');
   if (c.avatar) {
     try {
-      const blob = await (await fetch(c.avatar)).blob();
+      const blob = await (await xfetch(c.avatar)).blob();
       const url = URL.createObjectURL(blob);
       const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
       const cv = document.createElement('canvas');
@@ -1755,25 +1902,87 @@ async function importFiles(files) {
 
 // =========================================================================== belépés, üdvözlés, indulás
 
+function authErrText(e) {
+  const code = (e && e.data && e.data.error) || (e && e.message) || '';
+  if (code === 'too_many') return t('login.tooMany', { m: Math.max(1, Math.ceil(((e.data && e.data.wait) || 60) / 60)) });
+  const key = 'err.' + code;
+  const txt = t(key);
+  return txt !== key ? txt : (e && e.status === 0 ? t('err.offline') : String(code || t('err.offline')));
+}
+
+/** Közös váz a belépés / első indítás képernyőhöz. */
+function authCard(title, kids, onsubmit) {
+  return h('div', { class: 'login' },
+    h('form', { class: 'card login-card', onsubmit, autocomplete: 'on' },
+      h('div', { class: 'logo big' }, '✦'),
+      h('h1', null, title),
+      kids));
+}
+
 function showLogin() {
   if ($('#app').dataset.view === 'login') return;
-  const pw = h('input', { class: 'input', type: 'password', placeholder: t('login.password'), autocomplete: 'current-password' });
+  document.querySelectorAll('.sheet-back').forEach((x) => x.remove());
+  const name = h('input', { class: 'input', name: 'username', placeholder: t('login.name'), autocomplete: 'username', autocapitalize: 'none', value: store.get('lastUser', '') });
+  const pw = h('input', { class: 'input', type: 'password', name: 'password', placeholder: t('login.password'), autocomplete: 'current-password' });
   const err = h('div', { class: 'hint err' });
+  const btn = h('button', { class: 'btn primary big', type: 'submit' }, t('login.btn'));
   const submit = async (e) => {
     e.preventDefault();
+    if (!name.value.trim() || !pw.value) return;
+    btn.disabled = true;
+    err.textContent = '';
     try {
-      const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw.value }) });
-      if (!r.ok) { err.textContent = t('login.bad'); pw.select(); return; }
+      await api('POST', '/api/login', { name: name.value.trim(), password: pw.value });
+      store.set('lastUser', name.value.trim());
       init();
-    } catch { err.textContent = t('err.offline'); }
+    } catch (ex) {
+      err.textContent = ex.data && ex.data.error === 'bad_login' ? t('login.bad') : authErrText(ex);
+      pw.select();
+    } finally { btn.disabled = false; }
   };
-  mount(h('div', { class: 'login' },
-    h('form', { class: 'card login-card', onsubmit: submit },
-      h('div', { class: 'logo big' }, '✦'),
-      h('h1', null, 'Mesélő'),
-      pw, err,
-      h('button', { class: 'btn primary big', type: 'submit' }, t('login.btn')))), 'login');
-  setTimeout(() => pw.focus(), 50);
+  mount(authCard('Mesélő', [name, pw, err, btn], submit), 'login');
+  setTimeout(() => (name.value ? pw : name).focus(), 50);
+}
+
+function showSetup(st, code) {
+  const codeIn = h('input', { class: 'input mono', placeholder: 'XXXX-XXXX', value: code || '', autocomplete: 'off', autocapitalize: 'characters' });
+  const name = h('input', { class: 'input', name: 'username', placeholder: t('login.name'), autocomplete: 'username', autocapitalize: 'none' });
+  const pw = h('input', { class: 'input', type: 'password', name: 'new-password', placeholder: t('login.password'), autocomplete: 'new-password' });
+  const pw2 = h('input', { class: 'input', type: 'password', placeholder: t('setup.password2'), autocomplete: 'new-password' });
+  const err = h('div', { class: 'hint err' });
+  const btn = h('button', { class: 'btn primary big', type: 'submit' }, t('setup.btn'));
+  const submit = async (e) => {
+    e.preventDefault();
+    err.textContent = '';
+    if (pw.value !== pw2.value) { err.textContent = t('err.mismatch'); return; }
+    btn.disabled = true;
+    try {
+      const r = await api('POST', '/api/setup', { code: codeIn.value, name: name.value.trim(), password: pw.value });
+      store.set('lastUser', name.value.trim());
+      if (r && r.migrated) toast(t('setup.migrated', { c: r.migrated.characters, n: r.migrated.chats }));
+      init();
+    } catch (ex) {
+      if (ex.data && ex.data.error === 'already_set_up') return init();
+      err.textContent = authErrText(ex);
+    } finally { btn.disabled = false; }
+  };
+  mount(authCard(t('setup.title'), [
+    h('p', { class: 'hint' }, t('setup.text')),
+    code ? null : field(t('setup.code'), codeIn, t('setup.codeHint')),
+    name, pw, pw2,
+    st.legacy ? h('p', { class: 'hint' }, t('setup.legacy')) : null,
+    h('p', { class: 'hint warn' }, icon('lock'), ' ', t('setup.warn')),
+    err, btn].filter(Boolean), submit), 'login');
+  setTimeout(() => (code ? name : codeIn).focus(), 50);
+}
+
+async function logout() {
+  $('#app').dataset.view = 'login'; // a még futó kérések 401-es válasza ne nyisson belépő képernyőt
+  try { await api('POST', '/api/logout'); } catch { /* offline */ }
+  // A piszkozatok ne maradjanak a böngészőben a következő felhasználónak.
+  try { Object.keys(localStorage).filter((k) => k.startsWith('meselo.draft.')).forEach((k) => localStorage.removeItem(k)); } catch { /* */ }
+  history.replaceState(null, '', location.pathname); // hashchange nélkül, hogy ne villanjon fel semmi
+  location.reload();
 }
 
 function showWelcome() {
@@ -1808,9 +2017,11 @@ async function loadAll() {
 async function init() {
   applyUiPrefs();
   try {
-    const st = await (await fetch('/api/status', { cache: 'no-store' })).json();
+    const st = await (await xfetch('/api/status', { cache: 'no-store' })).json();
     S.status = st;
-    if (st.auth_required && !st.authed) return showLogin();
+    const m = (location.hash || '').match(/^#setup=([\w-]+)/);
+    if (m) history.replaceState(null, '', location.pathname + '#/');
+    if (!st.authed) return st.setup ? showSetup(st, m ? m[1] : '') : showLogin();
     await loadAll();
   } catch (e) {
     if (e.status === 401) return;
@@ -1825,11 +2036,11 @@ async function init() {
   if (!S.settings.onboarded) showWelcome();
 }
 
-window.addEventListener('hashchange', () => { if (S.settings) route(); });
+window.addEventListener('hashchange', () => { if (S.settings && $('#app').dataset.view !== 'login') route(); });
 
 // Ha a telefonon visszatérsz az apphoz: friss adatok (pl. ha közben a gépen írtál).
 document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState !== 'visible' || !S.settings) return;
+  if (document.visibilityState !== 'visible' || !S.settings || $('#app').dataset.view === 'login') return;
   pollStatus();
   const view = $('#app').dataset.view;
   try {

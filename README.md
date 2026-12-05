@@ -16,8 +16,11 @@ Saját, helyi karakteres AI csevegő – mint a character.ai, csak a **te géped
 - **Memória**: hosszú beszélgetésnél az AI automatikusan összefoglalja a régi részeket, hogy ne felejtse el őket;
   kézzel is szerkeszthető (📖 gomb a beszélgetésben)
 - **Karakterkártya import/export** (SillyTavern / Chub PNG és JSON) – több ezer kész karakter tölthető be
-- **Telefonon** is: mobilra tervezett felület, QR-kóddal megnyitható, kezdőképernyőre tehető
-- Minden adat a saját gépeden marad (`data` mappa), a telefon és a gép ugyanazokat a beszélgetéseket látja
+- **Telefonon** is: mobilra tervezett felület, QR-kóddal megnyitható, kezdőképernyőre tehető –
+  otthon Wi-Fi-n, **bárhonnan pedig ngrok-kal** (a telefonra nem kell semmit telepíteni)
+- **Felhasználói fiókok**: mindenki csak a saját karaktereit és beszélgetéseit látja
+- **Titkosított adatok**: a `data` mappában minden titkosítva van, a felhasználó jelszava nélkül nem olvasható ki
+- Minden adat a saját gépeden marad, a telefon és a gép ugyanazokat a beszélgetéseket látja
 
 Nem kell semmit telepíteni a Pythonon kívül (csak a szabványos könyvtárat használja).
 
@@ -33,6 +36,9 @@ Nem kell semmit telepíteni a Pythonon kívül (csak a szabványos könyvtárat 
      paraméterei már be vannak írva – ha valamit módosítanál (pl. másik modell), azt ott teheted meg.
 3. A Mesélő elindítja a llama-servert, megnyitja a böngészőt (`http://localhost:8000`), és a konzolban
    kiírja a telefonos címet egy QR-kóddal együtt.
+4. **Első indításkor** a böngészőben létrehozod a fiókodat (felhasználónév + jelszó) – ez lesz az admin fiók.
+   A beállító kód a konzolban is látszik, de a magától megnyíló böngészőben már be van írva.
+   Ha egy korábbi verzióból frissítesz, a meglévő karaktereid és beszélgetéseid ebbe a fiókba kerülnek át, titkosítva.
 
 Leállítás: `Ctrl+C` a konzolablakban, vagy egyszerűen zárd be az ablakot (a llama-server is leáll vele).
 
@@ -49,20 +55,48 @@ pl. `http://192.168.1.23:8000`.
   (Ha a telefon nem éri el: a Windows a Wi-Fi-t valószínűleg „Nyilvános” hálózatnak tekinti – állítsd „Magán”-ra,
   vagy engedélyezd a Pythont a nyilvános hálózatokon is.)
 
-**Bárhonnan (mobilnetről is)** – ehhez a **Tailscale** a legegyszerűbb és biztonságos:
+**Bárhonnan (mobilnetről is) – ngrok.** A telefonra nem kell semmit telepíteni, a háttérben sem fogyaszt
+semmit: egyszerűen megnyitod a címet a böngészőben. Egyszeri beállítás:
 
-1. Telepítsd a Tailscale-t a gépre és a telefonra (<https://tailscale.com/download>), és mindkettőn
-   ugyanazzal a fiókkal jelentkezz be.
-2. Indítsd újra a Mesélőt – a konzol és a Beállítások oldal ekkor már a Tailscale-es címet is mutatja
-   (pl. `http://100.x.y.z:8000`) QR-kóddal. A telefonon legyen bekapcsolva a Tailscale.
+1. Regisztrálj ingyen: <https://ngrok.com>
+2. Telepítsd az ngrok-ot a gépre – egy parancssorban: `winget install ngrok.ngrok`
+   (vagy töltsd le az `ngrok.exe`-t, és tedd a Mesélő mappájába).
+3. A `config.ini` végén, az `[ngrok]` részben:
+   ```ini
+   enabled = yes
+   authtoken = ide_masold_a_tokened
+   ```
+   (Az authtokent itt találod: <https://dashboard.ngrok.com/get-started/your-authtoken>)
+4. Indítsd újra a Mesélőt: kiírja az állandó címet (pl. `https://valami-nev.ngrok-free.dev`) egy QR-kóddal.
+   Ez a cím újraindítás után is ugyanaz marad, így elég egyszer a kezdőképernyőre tenni.
 
-Nem kell portot nyitni a routeren, és rajtad kívül senki sem éri el.
-*(Opcionális: `tailscale serve --bg 8000` paranccsal HTTPS-címet is kaphatsz, pl. `https://gepnev.tailnet.ts.net`.)*
+Első megnyitáskor az ngrok egy figyelmeztető oldalt mutat („You are about to visit…”) – ott koppints a
+**Visit Site** gombra (ezt az ingyenes ngrok minden új eszközön kéri).
+
+> Az ngrok-kal a Mesélő az interneten is elérhető, ezért a belépés mindig kötelező, és a sikertelen
+> próbálkozásokat a Mesélő korlátozza. Használj erős jelszót. A kapcsolat https-sel titkosított, de az
+> ngrok szerverein halad át (ők technikailag beleláthatnak a forgalomba). Ha ez zavar, a **Tailscale** a
+> végponttól végpontig titkosított alternatíva (ehhez a telefonon is futnia kell a Tailscale alkalmazásnak) –
+> a Mesélő azt is magától felismeri, és kiírja a címét.
 
 **Tipp:** a telefonos böngésző menüjében válaszd a *Hozzáadás a kezdőképernyőhöz* lehetőséget –
 így külön alkalmazásként, teljes képernyőn indul.
 
-**Jelszó:** ha szeretnéd, a `config.ini`-ben az `[app]` részben állíts be egy `password`-öt.
+## Felhasználók és titkosítás
+
+- Az első fiók az **admin**. Új felhasználót a *Beállítások → Felhasználók → Új felhasználó* gombbal adhatsz
+  hozzá: megadod a nevét, a Mesélő javasol egy kezdő jelszót, ezt elküldöd neki, ő pedig belépés után
+  (*Beállítások → Fiók → Jelszó módosítása*) megváltoztathatja.
+- **Mindenki csak a saját karaktereit, beszélgetéseit és beállításait látja.** Az admin sem fér hozzá mások adataihoz.
+- **Titkosítás:** minden felhasználó adatai a `data/users/…` mappában a saját kulcsával titkosítva vannak, ezt a
+  kulcsot pedig a jelszava védi. A fájlokból – még a fájlnevekből – sem derül ki semmi, a gépedhez hozzáférő
+  ember sem tudja elolvasni a beszélgetéseket a jelszó nélkül. (A jelszavakat a Mesélő nem tárolja, csak egy
+  ellenőrző lenyomatot, scrypt-tel.)
+- **Elfelejtett jelszó:** pont a titkosítás miatt nem lehet visszaállítani. Ilyenkor az admin törli és újra
+  létrehozza a felhasználót – a régi adatai elvesznek.
+- **Eszközök:** a *Beállítások → Fiók → Eszközök* alatt látod, hol vagy bejelentkezve, és bármelyiket
+  kijelentkeztetheted (pl. ha elveszett a telefonod). Jelszócsere után a többi eszközön újra be kell lépni.
+- A bejelentkezés eszközönként megmarad (a Mesélő újraindítása után sem kell újra belépni).
 
 ## Használat
 
@@ -78,14 +112,17 @@ Nem kell portot nyitni a routeren, és rajtad kívül senki sem éri el.
 | Saját instrukció minden karakterhez | Beállítások → Egyedi utasítások |
 | Kész karakterek | Karakterek → feltöltés ikon → SillyTavern / Chub PNG vagy JSON |
 | Karakter megosztása | Karakter → ⋮ → Exportálás (PNG karakterkártya) |
+| Új felhasználó (családtag, barát) | Beállítások → Felhasználók → Új felhasználó |
+| Jelszó módosítása, kijelentkezés más eszközökről | Beállítások → Fiók |
 
 A `{{char}}` a karakter, a `{{user}}` a te neved helyére kerül (a Beállításokban adhatod meg).
 A szövegben a `*csillagok közé*` írt rész cselekvés (dőlt), az idézőjeles rész beszéd.
 
 ## Tudnivalók
 
-- **Az adataid** a `data` mappában vannak (karakterek, beszélgetések, beállítások) – ezt mentsd, ha biztonsági
-  másolatot szeretnél. Frissítéskor a `data` és a `config.ini` megmarad.
+- **Az adataid** a `data` mappában vannak, titkosítva – ezt mentsd, ha biztonsági másolatot szeretnél (a mentés
+  is titkosított marad; visszaállítás után ugyanazokkal a jelszavakkal lehet belépni). Frissítéskor a `data` és a
+  `config.ini` megmarad.
 - **A llama-server** Windowson a saját ablakában fut (lent a tálcán), pont úgy, mint amikor kézzel indítod – ott látod a betöltést és az esetleges hibákat. A Mesélő bezárásakor ez az ablak is bezárul. Ha inkább a Mesélő ablakában látnád: `config.ini` → `[llama] console = loading` (ilyenkor a kimenet a `logs/llama-server.log` fájlba is kerül).
 - **Kreativitás:** az appban beállított értékek minden kérésnél felülírják a `config.ini`-ben lévő
   `--temp`, `--top-p` stb. alapértékeket, így azokat nem kell módosítanod.
@@ -108,5 +145,6 @@ config.example.ini     alapbeállítások – ebből lesz az első induláskor a
 server.py              szerver: llama-server indítása, adattárolás, webes felület kiszolgálása
 web/                   a felület (HTML/CSS/JS, nincs build lépés)
 defaults/characters/   az első indításkor betöltött példakarakterek
+lib/vault.py           titkosítás és felhasználói fiókok
 lib/qrcodegen.py       QR-kód generátor (Project Nayuki, MIT licenc)
 ```

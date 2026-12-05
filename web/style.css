@@ -357,6 +357,20 @@ section > h2 { font-size: 18px; margin: 26px 0 12px; }
 .login { min-height: 100dvh; display: grid; place-items: center; padding: 20px; }
 .login-card { width: min(380px, 100%); display: flex; flex-direction: column; gap: 14px; text-align: center; padding: 28px; }
 .login-card h1 { margin: 4px 0; }
+.login-card .field { text-align: left; }
+.hint.warn { color: #fcd34d; }
+.hint.warn .ic { width: 14px; height: 14px; vertical-align: -2px; }
+
+/* ------------------------------------------------------------------ fiók, felhasználók */
+.acc-row, .user-row, .dev-row { display: flex; align-items: center; gap: 12px; }
+.acc-name { font-weight: 700; font-size: 17px; display: flex; align-items: center; gap: 8px; }
+.acc-actions { margin-top: 14px; }
+.user-list, .dev-list { display: flex; flex-direction: column; gap: 4px; margin: 10px 0 12px; }
+.user-row, .dev-row { padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.user-row:last-child, .dev-row:last-child { border-bottom: 0; }
+.user-row .badge, .dev-row .badge { margin-left: 8px; }
+.dev-row > .ic { color: var(--dim); }
+.acc-row .grow, .user-row .grow, .dev-row .grow { min-width: 0; }
 
 /* ------------------------------------------------------------------ értesítések */
 #toasts { position: fixed; left: 50%; bottom: calc(90px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; width: min(92vw, 520px); }
