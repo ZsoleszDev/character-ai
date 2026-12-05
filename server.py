@@ -795,6 +795,7 @@ def qr_terminal(text: str) -> list[str]:
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = f"Meselo/{VERSION}"
     protocol_version = "HTTP/1.1"
+    timeout = 300  # a tétlen (keep-alive) kapcsolatokat 5 perc után lezárjuk
 
     def log_message(self, fmt, *args):  # csendes konzol
         pass
@@ -1033,6 +1034,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = not IS_WINDOWS  # Windowson ez engedné, hogy két példány ugyanazon a porton fusson
+
+    def handle_error(self, request, client_address) -> None:
+        # A telefon (pl. ha a böngésző a háttérbe kerül) gyakran megszakítja a kapcsolatot – ez normális, nem hiba.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+            return
+        say(f"[hiba] {client_address[0]}: {exc!r}", C_RED)
 
 
 # --------------------------------------------------------------------------- main

@@ -90,6 +90,11 @@ A szövegben a `*csillagok közé*` írt rész cselekvés (dőlt), az idézőjel
 - **Memória (kontextus):** a `-c 32768` határozza meg, mennyire emlékszik az AI szó szerint. Ha a beszélgetés
   ennél hosszabb, a Mesélő a legrégebbi üzeneteket kihagyja a kérésből, és (ha be van kapcsolva) összefoglalja
   őket a Memóriába. A beszélgetésben egy vonal jelzi, honnantól emlékszik az AI szó szerint.
+- **Lassú indulás, „Downloading …” és „failed to create symlink”?** A llama-server a `-hf` miatt a Hugging Face
+  gyorsítótárát használja, ami szimbolikus linkeket hoz létre – ehhez Windowson rendszergazdai jog vagy a
+  **Fejlesztői mód** kell (Gépház → Rendszer → Fejlesztőknek → Fejlesztői mód: Be). Kapcsold be egyszer, és a
+  következő indítástól nem tölti le újra a modellt. (Alternatíva: az `args` sorban a `-hf …` helyett
+  `-m "C:\út\a\modellhez.gguf"` a letöltött fájlra.)
 - **Másik modell:** a `config.ini` `args` sorában írd át a `-hf ...` részt – bármilyen llama.cpp modellel működik.
 - **Port foglalt?** A `config.ini`-ben átállíthatod (`[app] port`, `[llama] port`).
 
