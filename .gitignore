@@ -1,0 +1,6 @@
+# Saját adatok – ezek nem kerülnek fel a gitre
+data/
+logs/
+config.ini
+__pycache__/
+*.pyc
