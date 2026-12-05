@@ -1064,7 +1064,17 @@ def print_addresses() -> None:
     say()
 
 
+def _on_sigterm(*_args) -> None:
+    raise KeyboardInterrupt
+
+
 def main() -> None:
+    try:
+        import signal
+
+        signal.signal(signal.SIGTERM, _on_sigterm)  # Linux/macOS: leállításkor a llama-servert is leállítjuk
+    except (ValueError, OSError, AttributeError):
+        pass
     banner()
     try:
         server = Server((CFG.app_host, CFG.app_port), Handler)
