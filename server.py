@@ -130,8 +130,13 @@ class Config:
         self.llama_args = " ".join(g("llama", "args").split())
         self.llama_host = g("llama", "host", "127.0.0.1") or "127.0.0.1"
         self.llama_port = int(g("llama", "port", "8080") or 8080)
-        # A llama-server kimenete a konzolban: loading = csak betöltés közben, always = mindig, never = soha
-        self.llama_console = (g("llama", "console", "loading") or "loading").lower()
+        # Hol látszódjon a llama-server kimenete:
+        #   window  = saját ablakban, pont mint kézi indításkor (Windowson ez az alapértelmezett)
+        #   loading = a Mesélő ablakában, amíg a modell betölt; always = mindig; never = soha
+        default_console = "window" if IS_WINDOWS else "loading"
+        self.llama_console = (g("llama", "console", default_console) or default_console).lower()
+        if self.llama_console == "window" and not IS_WINDOWS:
+            self.llama_console = "loading"
 
         self.app_host = g("app", "host", "0.0.0.0") or "0.0.0.0"
         self.app_port = int(g("app", "port", "8000") or 8000)
@@ -168,6 +173,7 @@ class Llama:
         self.model = ""
         self.log_path = os.path.join(LOG_DIR, "llama-server.log")
         self._log_file = None
+        self._job = None
         self.echo = False  # a llama-server kimenetének mutatása a konzolban
         self.last_line = ""  # a kimenet utolsó sora (a felület is mutatja betöltés közben)
 
@@ -246,6 +252,8 @@ class Llama:
             say("    Állítsd be a helyes mappát a config.ini fájlban ([llama] → folder).", C_RED)
             threading.Thread(target=self._watch_external, daemon=True).start()
             return
+        if self.cfg.llama_console == "window":
+            return self._start_window(exe)
         os.makedirs(LOG_DIR, exist_ok=True)
         self._log_file = open(self.log_path, "wb")
         cmd = self.command()
@@ -272,6 +280,28 @@ class Llama:
         self.started = time.time()
         self.echo = self.cfg.llama_console != "never"
         threading.Thread(target=self._pump, daemon=True).start()
+        threading.Thread(target=self._watch_process, daemon=True).start()
+
+    def _start_window(self, exe: str) -> None:
+        """Windows: a llama-server saját konzolablakban fut – pontosan úgy, mintha kézzel indítanád."""
+        inner = self.command()  # szövegként, pl. "E:\\...\\llama-server.exe" -hf ... --port 8080
+        # Ha a llama-server hibával áll le, az ablak nyitva marad (pause), hogy látszódjon a hibaüzenet.
+        cmd = f'cmd /c "title llama-server & {inner} || pause"'
+        say("▶ llama-server indítása külön ablakban (lent a tálcán)…", C_CYAN)
+        say(f"  {inner}", C_DIM)
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 7  # SW_SHOWMINNOACTIVE: kis méretre téve indul, nem veszi el a fókuszt
+        try:
+            self.proc = subprocess.Popen(cmd, cwd=os.path.dirname(exe) or None,
+                                         creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=si)
+        except OSError as e:
+            self.state = "crashed"
+            say(f"[!] Nem sikerült elindítani a llama-servert: {e}", C_RED)
+            return
+        self._job = _win_kill_on_close_job(self.proc)
+        self.state = "starting"
+        self.started = time.time()
         threading.Thread(target=self._watch_process, daemon=True).start()
 
     def _pump(self) -> None:
@@ -326,7 +356,8 @@ class Llama:
                 self.state = "starting"
             if not self.echo and time.time() - last_note > 15:
                 last_note = time.time()
-                say(f"  … modell betöltése folyamatban ({time.time() - self.started:.0f} mp)", C_DIM)
+                where = " – a részleteket a llama-server ablakában látod (tálca)" if self.cfg.llama_console == "window" else ""
+                say(f"  … modell betöltése folyamatban ({time.time() - self.started:.0f} mp){where}", C_DIM)
             time.sleep(1)
         if self.proc is not None:
             code = self.proc.poll()
@@ -334,6 +365,9 @@ class Llama:
             self.echo = False
             time.sleep(0.3)  # a kimenet maradéka még kiíródhat
             say()
+            if self.cfg.llama_console == "window":
+                say(f"[!] A llama-server leállt (kilépési kód: {code}).", C_RED)
+                return
             say(f"[!] A llama-server leállt (kilépési kód: {code}). Az utolsó sorok a naplóból:", C_RED)
             for line in self.log_tail(15):
                 say("    " + line, C_DIM)
@@ -378,6 +412,16 @@ class Llama:
 
     def stop(self) -> None:
         p, self.proc = self.proc, None
+        job, self._job = getattr(self, "_job", None), None
+        if job:  # a llama-server ablakát (és benne mindent) egyben zárjuk be
+            say("■ llama-server leállítása…", C_DIM)
+            try:
+                import ctypes
+
+                ctypes.windll.kernel32.TerminateJobObject(job, 0)
+                return
+            except Exception:
+                pass
         if p and p.poll() is None:
             say("■ llama-server leállítása…", C_DIM)
             try:
@@ -388,6 +432,46 @@ class Llama:
                     p.kill()
                 except Exception:
                     pass
+
+
+def _win_kill_on_close_job(proc: subprocess.Popen):
+    """Windows job object: ha a Mesélő bármi módon kilép, a llama-server is leáll vele."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.windll.kernel32
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+
+        class BASIC(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+        class IOC(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rt", "wt", "ot")]
+
+        class EXT(ctypes.Structure):
+            _fields_ = [("Basic", BASIC), ("Io", IOC), ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = EXT()
+        info.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+        if not k32.AssignProcessToJobObject(job, int(proc._handle)):  # type: ignore[attr-defined]
+            return None
+        return job
+    except Exception:
+        return None
 
 
 LLAMA = Llama(CFG)

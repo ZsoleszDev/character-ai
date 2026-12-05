@@ -84,7 +84,7 @@ A szövegben a `*csillagok közé*` írt rész cselekvés (dőlt), az idézőjel
 
 - **Az adataid** a `data` mappában vannak (karakterek, beszélgetések, beállítások) – ezt mentsd, ha biztonsági
   másolatot szeretnél. Frissítéskor a `data` és a `config.ini` megmarad.
-- **A llama-server kimenete** betöltés közben a Mesélő ablakában látszik (és mindig megvan a `logs/llama-server.log` fájlban) – ha a modell nem indul el, itt látod, miért. A `config.ini`-ben (`[llama] console = always`) azt is beállíthatod, hogy mindig látszódjon.
+- **A llama-server** Windowson a saját ablakában fut (lent a tálcán), pont úgy, mint amikor kézzel indítod – ott látod a betöltést és az esetleges hibákat. A Mesélő bezárásakor ez az ablak is bezárul. Ha inkább a Mesélő ablakában látnád: `config.ini` → `[llama] console = loading` (ilyenkor a kimenet a `logs/llama-server.log` fájlba is kerül).
 - **Kreativitás:** az appban beállított értékek minden kérésnél felülírják a `config.ini`-ben lévő
   `--temp`, `--top-p` stb. alapértékeket, így azokat nem kell módosítanod.
 - **Memória (kontextus):** a `-c 32768` határozza meg, mennyire emlékszik az AI szó szerint. Ha a beszélgetés
