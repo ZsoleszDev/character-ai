@@ -429,6 +429,7 @@ function renderStatusBanner(el) {
   el.dataset.state = st;
   if (!show) return;
   el.replaceChildren(h('span', { class: 'spin' + (st === 'starting' ? '' : ' still') }), h('span', null, statusText()));
+  if (st === 'starting' && S.status.detail) el.append(h('div', { class: 'status-detail mono' }, S.status.detail));
   if (S.status.log && S.status.log.length && (st === 'crashed' || st === 'missing')) {
     el.append(h('details', null, h('summary', null, 'log'), h('pre', null, S.status.log.join('\n'))));
   }

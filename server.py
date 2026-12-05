@@ -16,6 +16,7 @@ Csak a Python szabványos könyvtárát használja – nem kell semmit telepíte
 from __future__ import annotations
 
 import base64
+import codecs
 import configparser
 import hashlib
 import hmac
@@ -24,6 +25,7 @@ import http.server
 import json
 import mimetypes
 import os
+import queue
 import re
 import secrets
 import shlex
@@ -54,6 +56,18 @@ except Exception:  # pragma: no cover
 
 if IS_WINDOWS:
     os.system("")  # ANSI színek bekapcsolása a Windows konzolon
+    try:
+        # A "gyors szerkesztés" (QuickEdit) kikapcsolása: különben ha az ablakba kattintasz,
+        # a Windows megállítja a kiírást – és vele együtt a programot is.
+        import ctypes
+
+        _k32 = ctypes.windll.kernel32
+        _h = _k32.GetStdHandle(-10)
+        _mode = ctypes.c_uint32()
+        if _k32.GetConsoleMode(_h, ctypes.byref(_mode)):
+            _k32.SetConsoleMode(_h, (_mode.value & ~0x0040) | 0x0080)
+    except Exception:
+        pass
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 except Exception:
@@ -62,12 +76,37 @@ except Exception:
 C_RESET, C_DIM, C_BOLD = "\033[0m", "\033[2m", "\033[1m"
 C_GREEN, C_YELLOW, C_RED, C_CYAN, C_MAGENTA = "\033[32m", "\033[33m", "\033[31m", "\033[36m", "\033[35m"
 
-_print_lock = threading.Lock()
+# Minden konzolkiírás egy külön szálon megy ki, így a kiírás soha nem akasztja meg a programot.
+_out_q: "queue.Queue[str]" = queue.Queue()
+
+
+def _printer() -> None:
+    while True:
+        text = _out_q.get()
+        try:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+        except Exception:
+            pass
+        finally:
+            _out_q.task_done()
+
+
+threading.Thread(target=_printer, daemon=True).start()
 
 
 def say(msg: str = "", color: str = "") -> None:
-    with _print_lock:
-        print(f"{color}{msg}{C_RESET if color else ''}", flush=True)
+    _out_q.put(f"{color}{msg}{C_RESET if color else ''}\n")
+
+
+def out_raw(text: str) -> None:
+    _out_q.put(text)
+
+
+def flush_out(timeout: float = 2.0) -> None:
+    end = time.time() + timeout
+    while _out_q.unfinished_tasks and time.time() < end:
+        time.sleep(0.02)
 
 
 # --------------------------------------------------------------------------- config
@@ -91,6 +130,8 @@ class Config:
         self.llama_args = " ".join(g("llama", "args").split())
         self.llama_host = g("llama", "host", "127.0.0.1") or "127.0.0.1"
         self.llama_port = int(g("llama", "port", "8080") or 8080)
+        # A llama-server kimenete a konzolban: loading = csak betöltés közben, always = mindig, never = soha
+        self.llama_console = (g("llama", "console", "loading") or "loading").lower()
 
         self.app_host = g("app", "host", "0.0.0.0") or "0.0.0.0"
         self.app_port = int(g("app", "port", "8000") or 8000)
@@ -127,6 +168,8 @@ class Llama:
         self.model = ""
         self.log_path = os.path.join(LOG_DIR, "llama-server.log")
         self._log_file = None
+        self.echo = False  # a llama-server kimenetének mutatása a konzolban
+        self.last_line = ""  # a kimenet utolsó sora (a felület is mutatja betöltés közben)
 
     # --- HTTP helpers
     def _get(self, path: str, timeout: float = 2.0):
@@ -204,18 +247,22 @@ class Llama:
             threading.Thread(target=self._watch_external, daemon=True).start()
             return
         os.makedirs(LOG_DIR, exist_ok=True)
-        self._log_file = open(self.log_path, "w", encoding="utf-8", errors="replace")
+        self._log_file = open(self.log_path, "wb")
         cmd = self.command()
         say(f"▶ llama-server indítása…", C_CYAN)
         say(f"  {cmd if isinstance(cmd, str) else ' '.join(cmd)}", C_DIM)
         say(f"  (napló: {self.log_path})", C_DIM)
+        if self.cfg.llama_console != "never":
+            say("  A llama-server kimenete alább látható, amíg a modell betölt:", C_DIM)
+            say()
         try:
             self.proc = subprocess.Popen(
                 cmd,
                 cwd=os.path.dirname(exe) or None,
-                stdout=self._log_file,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
+                bufsize=0,
             )
         except OSError as e:
             self.state = "crashed"
@@ -223,7 +270,37 @@ class Llama:
             return
         self.state = "starting"
         self.started = time.time()
+        self.echo = self.cfg.llama_console != "never"
+        threading.Thread(target=self._pump, daemon=True).start()
         threading.Thread(target=self._watch_process, daemon=True).start()
+
+    def _pump(self) -> None:
+        """A llama-server kimenetének továbbítása: mindig a naplóba, betöltés közben a konzolra is."""
+        proc, log = self.proc, self._log_file
+        if not proc or not proc.stdout:
+            return
+        dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        tail = ""
+        while True:
+            try:
+                chunk = proc.stdout.read(8192)
+            except (OSError, ValueError):
+                break
+            if not chunk:
+                break
+            try:
+                log.write(chunk)
+                log.flush()
+            except (OSError, ValueError):
+                pass
+            text = dec.decode(chunk)
+            tail = (tail + text)[-4000:]
+            parts = [p.strip() for p in re.split(r"[\r\n]+", re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", tail))]
+            parts = [p for p in parts if p]
+            if parts:
+                self.last_line = parts[-1][:200]
+            if self.echo:
+                out_raw(C_DIM + text + C_RESET)
 
     def _became_ready(self) -> None:
         self.fetch_props()
@@ -239,18 +316,24 @@ class Llama:
             if h == "ok":
                 if self.state != "ready":
                     self.state = "ready"
+                    if self.cfg.llama_console == "loading":
+                        self.echo = False
+                        say()
                     self._became_ready()
                 time.sleep(5)
                 continue
             if self.state == "ready":  # elérhetetlenné vált, de még fut
                 self.state = "starting"
-            if time.time() - last_note > 15:
+            if not self.echo and time.time() - last_note > 15:
                 last_note = time.time()
                 say(f"  … modell betöltése folyamatban ({time.time() - self.started:.0f} mp)", C_DIM)
             time.sleep(1)
         if self.proc is not None:
             code = self.proc.poll()
             self.state = "crashed"
+            self.echo = False
+            time.sleep(0.3)  # a kimenet maradéka még kiíródhat
+            say()
             say(f"[!] A llama-server leállt (kilépési kód: {code}). Az utolsó sorok a naplóból:", C_RED)
             for line in self.log_tail(15):
                 say("    " + line, C_DIM)
@@ -287,6 +370,8 @@ class Llama:
         if st in ("ready", "external"):
             st = "ready"
         d = {"state": st, "n_ctx": self.n_ctx, "model": self.model}
+        if st == "starting" and self.last_line:
+            d["detail"] = self.last_line
         if st in ("crashed", "missing"):
             d["log"] = self.log_tail(12)
         return d
@@ -904,6 +989,7 @@ def main() -> None:
         say("    Talán már fut egy Mesélő? Vagy állíts be másik portot a config.ini-ben ([app] → port).", C_RED)
         if CFG.open_browser:
             webbrowser.open(f"http://localhost:{CFG.app_port}")
+        flush_out()
         sys.exit(1)
 
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -921,6 +1007,7 @@ def main() -> None:
         say("Leállítás…", C_DIM)
         server.shutdown()
         LLAMA.stop()
+        flush_out()
 
 
 if __name__ == "__main__":
