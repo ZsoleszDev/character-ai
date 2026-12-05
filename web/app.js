@@ -67,6 +67,7 @@ const ICONS = {
   globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 010 20M12 2a15 15 0 000 20"/>',
   logout: '<path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/>',
   play: '<path d="M6 4l14 8-14 8z" fill="currentColor"/>',
+  branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 01-9 9"/>',
 };
 
 function icon(name, cls = '') {
@@ -530,6 +531,7 @@ function viewCharacter(id) {
       h('a', { class: 'ci-main', href: '#/chat/' + m.id },
         h('div', { class: 'ci-top' },
           h('span', { class: 'badge' }, (m.lang || 'hu').toUpperCase()),
+          m.parent ? icon('branch', 'ci-branch') : null,
           h('span', { class: 'ci-title' }, m.title || t('chat.untitled')),
           h('span', { class: 'ci-time' }, ago(m.updatedAt))),
         h('div', { class: 'ci-prev' }, plainPreview(m.preview)),
@@ -835,6 +837,12 @@ function renderMessages() {
   const c = getChar(chat.characterId);
   const frag = document.createDocumentFragment();
   const n = chat.messages.length;
+  if (chat.branchOf && chat.branchOf.chatId) {
+    const parent = S.chats.find((x) => x.id === chat.branchOf.chatId);
+    const label = t('chat.branchFrom', { title: (parent && parent.title) || chat.branchOf.title || t('chat.untitled') });
+    frag.append(h('div', { class: 'branch-note' }, icon('branch'),
+      parent ? h('a', { href: '#/chat/' + parent.id }, label) : h('span', null, label)));
+  }
   chat.messages.forEach((m, i) => {
     if (i === chat.ctxStart && i > 0) frag.append(h('div', { class: 'ctx-divider' }, h('span', null, t('chat.ctxDivider'))));
     frag.append(messageEl(chat, c, m, i, i === n - 1));
@@ -879,6 +887,7 @@ function messageEl(chat, c, m, i, isLast) {
 
   if (!generating) {
     const actions = h('div', { class: 'msg-actions' },
+      iconBtn('branch', () => branchFrom(chat, i), t('msg.branch')),
       iconBtn('edit', () => editMessage(chat, m), t('msg.edit')),
       iconBtn('copy', () => copyText(macros(msgText(m), c)), t('msg.copy')),
       !isLast ? iconBtn('rewind', () => rewindTo(chat, i), t('msg.rewind')) : null,
@@ -957,6 +966,27 @@ async function deleteMessage(chat, i) {
   fixIndices(chat);
   renderMessages();
   await saveChat(chat);
+}
+
+/** Új beszélgetés (ág) az eddigi történetből, az i-edik üzenetig bezárólag – mint a ChatGPT-ben. */
+async function branchFrom(chat, i) {
+  if (S.gen && S.gen.chatId === chat.id) return;
+  const c = getChar(chat.characterId);
+  const now = Date.now();
+  const messages = JSON.parse(JSON.stringify(chat.messages.slice(0, i + 1))).map((m) => ({ ...m, id: uid() }));
+  const base = String(chat.title || (c ? c.name : '') || t('chat.untitled')).replace(/ – (ág|branch)$/, '');
+  const memUpTo = chat.memoryUpTo || 0;
+  const nc = {
+    id: uid(), characterId: chat.characterId, title: t('chat.branchTitle', { title: base }), lang: chat.lang,
+    memory: chat.memory || '', memoryUpTo: Math.min(memUpTo, messages.length),
+    ctxStart: Math.min(chat.ctxStart || 0, Math.max(0, messages.length - 1)),
+    messages, createdAt: now, updatedAt: now, rev: 0,
+    branchOf: { chatId: chat.id, title: chat.title || base, at: i },
+  };
+  S.chatCache[nc.id] = nc;
+  await saveChat(nc);
+  toast(i + 1 < memUpTo && (chat.memory || '').trim() ? t('chat.branchMemory') : t('chat.branched'));
+  go('#/chat/' + nc.id);
 }
 
 async function rewindTo(chat, i) {

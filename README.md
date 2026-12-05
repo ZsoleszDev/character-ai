@@ -11,6 +11,7 @@ Saját, helyi karakteres AI csevegő – mint a character.ai, csak a **te géped
   (temperature, top-p, top-k, min-p, ismétlés-büntetés, DRY, XTC, max. hossz), válaszhossz (rövid/közepes/hosszú)
 - **Válasz-változatok**: ‹ › nyilakkal vagy oldalra húzással lapozhatsz, ↻ új választ kér
 - **Üzenetek** szerkesztése, másolása, törlése, visszatekerés egy korábbi pontra, **Stop** gomb
+- **Elágazás**: bármelyik üzenettől új beszélgetést indíthatsz (mint a ChatGPT-ben), az eredeti megmarad
 - **Üresen küldve** az AI folytatja a történetet
 - **Memória**: hosszú beszélgetésnél az AI automatikusan összefoglalja a régi részeket, hogy ne felejtse el őket;
   kézzel is szerkeszthető (📖 gomb a beszélgetésben)
@@ -71,6 +72,7 @@ Nem kell portot nyitni a routeren, és rajtad kívül senki sem éri el.
 | Az AI folytassa | Küldj üres üzenetet |
 | Másik válasz | ‹ › nyilak / húzd oldalra az utolsó választ / ↻ |
 | Üzenet szerkesztése, törlése, visszatekerés | Koppints az üzenetre |
+| Új ág (új beszélgetés egy korábbi ponttól) | Koppints bármelyik üzenetre → elágazás ikon (első gomb) – az eredeti beszélgetés változatlan marad |
 | Ne felejtsen el semmit | 📖 Memória – írd bele a fontos dolgokat, vagy kérj összefoglalót |
 | Kreatívabb / pontosabb válaszok | Beállítások → Kreativitás |
 | Saját instrukció minden karakterhez | Beállítások → Egyedi utasítások |

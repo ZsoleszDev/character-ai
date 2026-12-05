@@ -56,11 +56,14 @@ const I18N = {
     'chat.editChar': 'Karakter szerkesztése', 'chat.settings': 'Kreativitás és beállítások',
     'chat.conflict': 'A beszélgetés egy másik eszközön módosult – betöltöttem a legfrissebbet.',
     'chat.notFound': 'Ez a beszélgetés már nem létezik.', 'chat.stopped': '(leállítva)',
-    'chat.untitled': 'Beszélgetés', 'chat.send': 'Küldés', 'chat.stop': 'Leállítás',
+    'chat.untitled': 'Beszélgetés',
+    'chat.branchTitle': '{title} – ág', 'chat.branched': 'Új ág – innen máshogy folytathatod a történetet.',
+    'chat.branchFrom': 'Elágazás innen: {title}',
+    'chat.branchMemory': 'Új ág kész. A Memória későbbi eseményeket is tartalmazhat – érdemes átnézni (📖).', 'chat.send': 'Küldés', 'chat.stop': 'Leállítás',
 
     'msg.edit': 'Szerkesztés', 'msg.copy': 'Másolás', 'msg.delete': 'Törlés', 'msg.rewind': 'Visszatekerés ide',
     'msg.rewindConfirm': 'Az ez utáni összes üzenet törlődik. Folytatod?', 'msg.copied': 'Vágólapra másolva',
-    'msg.regen': 'Új válasz', 'msg.prev': 'Előző változat', 'msg.next': 'Következő változat',
+    'msg.regen': 'Új válasz', 'msg.branch': 'Új ág innen (új beszélgetés eddig a pontig)', 'msg.prev': 'Előző változat', 'msg.next': 'Következő változat',
 
     'err.generic': 'Valami hiba történt: {msg}', 'err.offline': 'Nem érem el a szervert. Fut a Mesélő a gépeden?',
     'err.ctx': 'A beszélgetés nem fér bele a modell kontextusába. Csökkentsd a Kontextus méretét a beállításokban.',
@@ -167,11 +170,14 @@ const I18N = {
     'chat.editChar': 'Edit character', 'chat.settings': 'Creativity & settings',
     'chat.conflict': 'This chat was changed on another device – loaded the latest version.',
     'chat.notFound': 'This chat no longer exists.', 'chat.stopped': '(stopped)',
-    'chat.untitled': 'Chat', 'chat.send': 'Send', 'chat.stop': 'Stop',
+    'chat.untitled': 'Chat',
+    'chat.branchTitle': '{title} – branch', 'chat.branched': 'New branch – take the story somewhere else from here.',
+    'chat.branchFrom': 'Branched from: {title}',
+    'chat.branchMemory': 'Branch created. Memory may mention later events – worth a look (📖).', 'chat.send': 'Send', 'chat.stop': 'Stop',
 
     'msg.edit': 'Edit', 'msg.copy': 'Copy', 'msg.delete': 'Delete', 'msg.rewind': 'Rewind to here',
     'msg.rewindConfirm': 'All messages after this one will be deleted. Continue?', 'msg.copied': 'Copied',
-    'msg.regen': 'New reply', 'msg.prev': 'Previous version', 'msg.next': 'Next version',
+    'msg.regen': 'New reply', 'msg.branch': 'Branch from here (new chat up to this point)', 'msg.prev': 'Previous version', 'msg.next': 'Next version',
 
     'err.generic': 'Something went wrong: {msg}', 'err.offline': 'Cannot reach the server. Is Mesélő running on your PC?',
     'err.ctx': 'The chat does not fit into the model context. Lower the Context size in settings.',

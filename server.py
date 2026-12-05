@@ -606,6 +606,7 @@ class Store:
             "count": len(msgs),
             "preview": preview,
             "lastRole": last.get("role") if last else "",
+            "parent": (chat.get("branchOf") or {}).get("chatId") or "",
         }
 
     def list_chats(self) -> list:
