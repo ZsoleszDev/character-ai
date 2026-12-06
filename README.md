@@ -79,8 +79,9 @@ Első megnyitáskor az ngrok egy figyelmeztető oldalt mutat („You are about t
 > végponttól végpontig titkosított alternatíva (ehhez a telefonon is futnia kell a Tailscale alkalmazásnak) –
 > a Mesélő azt is magától felismeri, és kiírja a címét.
 
-**Tipp:** a telefonos böngésző menüjében válaszd a *Hozzáadás a kezdőképernyőhöz* lehetőséget –
-így külön alkalmazásként, teljes képernyőn indul.
+**Telepítés appként** (az ngrok-os https-címmel): Androidon Chrome → ⋮ → *Alkalmazás telepítése*;
+iPhone-on Safari → Megosztás → *Főképernyőhöz adás*. Saját ikonnal, teljes képernyőn indul, és ha a gép épp
+ki van kapcsolva, kiírja, hogy „A gép most nem elérhető”, majd magától újracsatlakozik, amint a Mesélő elindul.
 
 ## Felhasználók és titkosítás
 

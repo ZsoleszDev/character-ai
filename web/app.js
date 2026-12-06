@@ -2026,8 +2026,13 @@ async function init() {
   } catch (e) {
     if (e.status === 401) return;
     S.offline = true;
-    mount(h('div', { class: 'login' }, h('div', { class: 'card login-card' }, h('div', { class: 'logo big' }, '✦'), h('p', null, t('err.offline')),
+    mount(h('div', { class: 'login' }, h('div', { class: 'card login-card' }, h('div', { class: 'logo big' }, '✦'),
+      h('h1', null, t('offline.title')), h('p', { class: 'hint' }, t('offline.text')),
+      h('div', { class: 'row', style: 'justify-content:center' }, h('span', { class: 'spin' }), h('span', { class: 'hint' }, t('offline.waiting'))),
       h('button', { class: 'btn primary', onclick: () => location.reload() }, t('common.retry')))), 'offline');
+    // Amint a gépen elindul a Mesélő, magától újracsatlakozunk.
+    clearTimeout(S.retryTimer);
+    S.retryTimer = setTimeout(() => { if ($('#app').dataset.view === 'offline') init(); }, 5000);
     return;
   }
   S.hist = [];
@@ -2066,6 +2071,10 @@ if (window.visualViewport) {
   };
   window.visualViewport.addEventListener('resize', setVh);
   setVh();
+}
+
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('sw.js').catch(() => { /* nem baj */ });
 }
 
 init();

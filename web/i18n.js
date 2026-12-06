@@ -66,6 +66,7 @@ const I18N = {
     'msg.regen': 'Új válasz', 'msg.branch': 'Új ág innen (új beszélgetés eddig a pontig)', 'msg.prev': 'Előző változat', 'msg.next': 'Következő változat',
 
     'err.generic': 'Valami hiba történt: {msg}', 'err.offline': 'Nem érem el a szervert. Fut a Mesélő a gépeden?',
+    'offline.title': 'A gép most nem elérhető', 'offline.text': 'Indítsd el a Mesélőt a gépeden (start.bat) – amint fut, az app magától újracsatlakozik.', 'offline.waiting': 'Várakozás a gépre…',
     'err.ctx': 'A beszélgetés nem fér bele a modell kontextusába. Csökkentsd a Kontextus méretét a beállításokban.',
 
     'set.title': 'Beállítások',
@@ -206,6 +207,7 @@ const I18N = {
     'msg.regen': 'New reply', 'msg.branch': 'Branch from here (new chat up to this point)', 'msg.prev': 'Previous version', 'msg.next': 'Next version',
 
     'err.generic': 'Something went wrong: {msg}', 'err.offline': 'Cannot reach the server. Is Mesélő running on your PC?',
+    'offline.title': 'Your PC is not reachable', 'offline.text': 'Start Mesélő on your PC (start.bat) – the app reconnects automatically as soon as it is running.', 'offline.waiting': 'Waiting for your PC…',
     'err.ctx': 'The chat does not fit into the model context. Lower the Context size in settings.',
 
     'set.title': 'Settings',

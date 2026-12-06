@@ -1188,6 +1188,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Meselo", VERSION)  # a service worker így tudja, hogy valódi (nem ngrok-hiba) válasz
 
     def send_json(self, code: int, obj, headers: dict | None = None) -> None:
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
