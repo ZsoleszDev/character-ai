@@ -927,6 +927,10 @@ class Ngrok:
     A telefonra nem kell semmit telepíteni (szemben a Tailscale-lel)."""
 
     HINTS = [
+        (("ERR_NGROK_121", "too old"),
+         "Az ngrok program túl régi. Frissítsd egy parancssorban:  ngrok update\n"
+         "    (vagy töltsd le az újat: https://ngrok.com/download). Ha több ngrok is van a gépen, a  where ngrok\n"
+         "    parancs megmutatja, melyik fut – a régit töröld, vagy add meg az újat: [ngrok] exe = …"),
         (("ERR_NGROK_105",),
          "Az authtoken formátuma hibás – valószínűleg nem pontosan lett bemásolva (hiányzik egy darab, vagy\n"
          "    több került bele). Másold be újra a config.ini-be a https://dashboard.ngrok.com/get-started/your-authtoken\n"
@@ -955,6 +959,7 @@ class Ngrok:
         self.error = ""
         self.web_addr = "127.0.0.1:4040"
         self._stopping = False
+        self._updated = False
 
     def exe_path(self) -> str:
         if self.cfg.ngrok_exe:
@@ -1047,7 +1052,7 @@ class Ngrok:
                     if "ERR_NGROK" in line or line.upper().startswith("ERROR"):
                         msg = re.sub(r"^ERROR:?\s*", "", line, flags=re.I).strip()
                         if msg:
-                            errors.append(self._mask(msg)[:300])
+                            errors.append(self._mask(msg)[:600])
                             self.error = errors[-1]
                     continue
                 msg = str(d.get("msg") or "")
@@ -1059,7 +1064,7 @@ class Ngrok:
                 if d.get("lvl") in ("eror", "crit", "error"):
                     for part in str(d.get("err") or msg).splitlines():
                         if part.strip():
-                            errors.append(self._mask(part.strip())[:300])
+                            errors.append(self._mask(part.strip())[:600])
                     self.error = errors[-1] if errors else msg
         except (OSError, ValueError):
             pass
@@ -1069,6 +1074,8 @@ class Ngrok:
         text = "\n".join(tail) + "\n" + "\n".join(errors)
         if flag == "--url" and self.cfg.ngrok_url and "unknown flag" in text:
             return self._launch(exe, "--domain")
+        if ("ERR_NGROK_121" in text or "too old" in text) and not self._updated and self._self_update(exe):
+            return self._launch(exe, flag)
         self.state, self.url = "error", ""
         say()
         say(f"[!] Az ngrok leállt (kilépési kód: {code}).", C_RED)
@@ -1083,6 +1090,25 @@ class Ngrok:
         if hint:
             say("    → " + hint, C_YELLOW)
         say("    A Mesélő otthon (Wi-Fi) továbbra is működik.", C_DIM)
+
+    def _self_update(self, exe: str) -> bool:
+        """Túl régi ngrok: egyszer megpróbáljuk magától frissíteni ("ngrok update")."""
+        self._updated = True
+        say("  Az ngrok túl régi – frissítés (ngrok update)…", C_YELLOW)
+        try:
+            r = subprocess.run([exe, "update"], capture_output=True, timeout=180, stdin=subprocess.DEVNULL,
+                               creationflags=0x08000000 if IS_WINDOWS else 0)
+            out = (r.stdout + r.stderr).decode("utf-8", "replace").strip()
+        except Exception as e:  # noqa: BLE001
+            say(f"  A frissítés nem sikerült: {e}", C_RED)
+            return False
+        for line in out.splitlines()[-4:]:
+            if line.strip():
+                say("    " + line.strip()[:300], C_DIM)
+        if r.returncode != 0:
+            return False
+        say("  ✓ ngrok frissítve, újraindítás…", C_GREEN)
+        return True
 
     def _poll_api(self, proc: subprocess.Popen) -> None:
         """Tartalék: ha a naplóból nem derülne ki a cím, az ngrok helyi API-jából kérdezzük le."""
