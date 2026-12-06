@@ -146,7 +146,8 @@ class Config:
         self.open_browser = b("app", "open_browser", True)
 
         self.ngrok_enabled = b("ngrok", "enabled", False)
-        self.ngrok_token = g("ngrok", "authtoken")
+        # Bemásoláskor gyakran mellékerül egy idézőjel, szóköz vagy az egész "ngrok config add-authtoken" parancs.
+        self.ngrok_token = g("ngrok", "authtoken").replace("ngrok config add-authtoken", "").strip().strip("'\"").strip()
         self.ngrok_url = g("ngrok", "url")
         self.ngrok_exe = os.path.expandvars(os.path.expanduser(g("ngrok", "exe")))
 
@@ -926,6 +927,13 @@ class Ngrok:
     A telefonra nem kell semmit telepíteni (szemben a Tailscale-lel)."""
 
     HINTS = [
+        (("ERR_NGROK_105",),
+         "Az authtoken formátuma hibás – valószínűleg nem pontosan lett bemásolva (hiányzik egy darab, vagy\n"
+         "    több került bele). Másold be újra a config.ini-be a https://dashboard.ngrok.com/get-started/your-authtoken\n"
+         "    oldalról (a \"Your Authtoken\" mezőből, a másolás gombbal). Az API key nem ugyanaz!"),
+        (("ERR_NGROK_107",),
+         "Ez az authtoken már nem érvényes (lecserélték). Másold be az aktuálisat:\n"
+         "    https://dashboard.ngrok.com/get-started/your-authtoken"),
         (("ERR_NGROK_4018", "authtoken", "authentication failed"),
          "Hiányzik vagy hibás az ngrok authtoken. Másold be a config.ini-be: [ngrok] authtoken = …\n"
          "    (https://dashboard.ngrok.com/get-started/your-authtoken)"),
@@ -1017,8 +1025,13 @@ class Ngrok:
         say("  (Első megnyitáskor az ngrok egy figyelmeztető oldalt mutat – ott koppints a „Visit Site” gombra.)", C_DIM)
         say()
 
+    def _mask(self, text: str) -> str:
+        tok = self.cfg.ngrok_token
+        return text.replace(tok, tok[:4] + "…") if len(tok) > 8 else text
+
     def _pump(self, exe: str, flag: str, proc: subprocess.Popen) -> None:
         tail: list[str] = []
+        errors: list[str] = []
         try:
             for raw in iter(proc.stdout.readline, b""):  # type: ignore[union-attr]
                 line = raw.decode("utf-8", "replace").strip()
@@ -1030,8 +1043,12 @@ class Ngrok:
                 except ValueError:
                     d = None
                 if not isinstance(d, dict):
+                    # Az ngrok a hibát több sorban írja ki, mindegyik elején "ERROR:".
                     if "ERR_NGROK" in line or line.upper().startswith("ERROR"):
-                        self.error = line[:300]
+                        msg = re.sub(r"^ERROR:?\s*", "", line, flags=re.I).strip()
+                        if msg:
+                            errors.append(self._mask(msg)[:300])
+                            self.error = errors[-1]
                     continue
                 msg = str(d.get("msg") or "")
                 if d.get("obj") == "web" and d.get("addr"):
@@ -1040,23 +1057,31 @@ class Ngrok:
                 if isinstance(url, str) and ("tunnel" in msg or "endpoint" in msg or d.get("obj") == "tunnels"):
                     self._set_url(url)
                 if d.get("lvl") in ("eror", "crit", "error"):
-                    self.error = str(d.get("err") or msg)[:300]
+                    for part in str(d.get("err") or msg).splitlines():
+                        if part.strip():
+                            errors.append(self._mask(part.strip())[:300])
+                    self.error = errors[-1] if errors else msg
         except (OSError, ValueError):
             pass
         code = proc.wait()
         if self._stopping or proc is not self.proc:
             return
-        text = "\n".join(tail) + "\n" + self.error
+        text = "\n".join(tail) + "\n" + "\n".join(errors)
         if flag == "--url" and self.cfg.ngrok_url and "unknown flag" in text:
             return self._launch(exe, "--domain")
         self.state, self.url = "error", ""
         say()
         say(f"[!] Az ngrok leállt (kilépési kód: {code}).", C_RED)
+        if errors:
+            say("    Az ngrok üzenete:", C_DIM)
+            for e in list(dict.fromkeys(errors))[-12:]:
+                say("      " + e, C_DIM)
+        elif tail:
+            for e in tail[-6:]:
+                say("      " + self._mask(e)[:300], C_DIM)
         hint = next((h for keys, h in self.HINTS if any(k.lower() in text.lower() for k in keys)), "")
         if hint:
-            say("    " + hint, C_YELLOW)
-        if self.error:
-            say("    " + self.error.replace("\n", " ")[:300], C_DIM)
+            say("    → " + hint, C_YELLOW)
         say("    A Mesélő otthon (Wi-Fi) továbbra is működik.", C_DIM)
 
     def _poll_api(self, proc: subprocess.Popen) -> None:
