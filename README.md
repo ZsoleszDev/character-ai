@@ -8,11 +8,15 @@ Saját, helyi karakteres AI csevegő – mint a character.ai, csak a **te géped
 - **Magyar vagy angol történet**: beszélgetésenként választható, az AI végig csak azon a nyelven ír
   (menet közben is átváltható a beszélgetés fejlécében lévő HU/EN gombbal)
 - **Kreativitás**: Pontos / Kiegyensúlyozott / Kreatív / Vad előbeállítások + részletes csúszkák
-  (temperature, top-p, top-k, min-p, ismétlés-büntetés, DRY, XTC, max. hossz), válaszhossz (rövid/közepes/hosszú)
+  (temperature, top-p, top-k, min-p, ismétlés-büntetés, DRY, XTC, max. hossz), válaszhossz (rövid/közepes/hosszú/nagyon hosszú)
+- **😊 Hangulat menet közben**: a történet bármely pontján átállíthatod a karakter hangulatát, személyiségét
+  (vidám, vicces, szomorú, érzelmes, romantikus, drámai, titokzatos, ijesztő… – akár többet egyszerre),
+  a válaszok hosszát és egy saját utasítást – a következő választól érvényes, csak arra a beszélgetésre
 - **Válasz-változatok**: ‹ › nyilakkal vagy oldalra húzással lapozhatsz, ↻ új választ kér
 - **Üzenetek** szerkesztése, másolása, törlése, visszatekerés egy korábbi pontra, **Stop** gomb
 - **Elágazás**: bármelyik üzenettől új beszélgetést indíthatsz (mint a ChatGPT-ben), az eredeti megmarad
 - **Üresen küldve** az AI folytatja a történetet
+- **Szabad görgetés** generálás közben: ha felgörgetsz olvasni, a képernyő nem ugrik vissza; a ↓ gombbal visszaugrasz az aljára
 - **Memória**: hosszú beszélgetésnél az AI automatikusan összefoglalja a régi részeket, hogy ne felejtse el őket;
   kézzel is szerkeszthető (📖 gomb a beszélgetésben)
 - **Karakterkártya import/export** (SillyTavern / Chub PNG és JSON) – több ezer kész karakter tölthető be
@@ -105,6 +109,7 @@ ki van kapcsolva, kiírja, hogy „A gép most nem elérhető”, majd magától
 |---|---|
 | Új történet | Karakter → nyelv kiválasztása (HU / EN) → *Új beszélgetés* |
 | Az AI folytassa | Küldj üres üzenetet |
+| Más hangulat / személyiség (pl. vidám, szomorú, vicces, hosszan válaszoló) | 😊 gomb a beszélgetés fejlécében → válaszd ki → *Mentés* (vagy *Mentés + utolsó válasz újraírása*). A beviteli mező fölötti sávon látszik, mi van beállítva; ✕ = vissza az alapra |
 | Másik válasz | ‹ › nyilak / húzd oldalra az utolsó választ / ↻ |
 | Üzenet szerkesztése, törlése, visszatekerés | Koppints az üzenetre |
 | Új ág (új beszélgetés egy korábbi ponttól) | Koppints bármelyik üzenetre → elágazás ikon (első gomb) – az eredeti beszélgetés változatlan marad |
@@ -145,7 +150,6 @@ start.bat              indítás Windowson (start.sh: Linux/macOS)
 config.example.ini     alapbeállítások – ebből lesz az első induláskor a config.ini
 server.py              szerver: llama-server indítása, adattárolás, webes felület kiszolgálása
 web/                   a felület (HTML/CSS/JS, nincs build lépés)
-defaults/characters/   az első indításkor betöltött példakarakterek
 lib/vault.py           titkosítás és felhasználói fiókok
 lib/qrcodegen.py       QR-kód generátor (Project Nayuki, MIT licenc)
 ```

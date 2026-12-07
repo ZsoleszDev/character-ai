@@ -400,3 +400,31 @@ section > h2 { font-size: 18px; margin: 26px 0 12px; }
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* ------------------------------------------------------------------ hangulat, görgetés, üres kezdőlap */
+.composer { position: relative; }
+.jump-btn {
+  position: absolute; left: 50%; top: -54px; transform: translateX(-50%); z-index: 5;
+  width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+  background: var(--card2); color: var(--text); border: 1px solid var(--line); box-shadow: 0 8px 24px -8px rgba(0, 0, 0, .7);
+}
+.jump-btn .ic { width: 20px; height: 20px; }
+.mood-bar { display: flex; align-items: center; gap: 4px; max-width: 860px; margin: 0 auto 6px; padding: 0 4px; }
+.mood-pill {
+  flex: 0 1 auto; min-width: 0; padding: 5px 12px; border-radius: 999px; cursor: pointer; font-size: 13px; font-weight: 650;
+  background: var(--accent-soft); color: #f3e8ff; border: 1px solid rgba(139, 92, 246, .5);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mood-bar .icon-btn { width: 30px; height: 30px; }
+.mood-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; }
+.mood-chip {
+  display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 14px; cursor: pointer; text-align: left;
+  background: var(--bg2); border: 1px solid var(--line); color: var(--text); font-weight: 600; font-size: 14px;
+}
+.mood-chip .emo { font-size: 18px; line-height: 1; }
+.mood-chip.on { background: var(--accent-soft); border-color: rgba(139, 92, 246, .7); color: #fff; box-shadow: 0 0 0 1px rgba(139, 92, 246, .35) inset; }
+.style-sheet .seg { flex-wrap: wrap; }
+.empty-start { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 30px 20px; }
+.empty-start h3 { margin: 4px 0 0; }
+.empty-start .hint { max-width: 460px; }
+.row.center { justify-content: center; }

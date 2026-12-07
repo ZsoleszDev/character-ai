@@ -39,11 +39,10 @@ import time
 import urllib.parse
 import webbrowser
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(ROOT, "web")
 DATA_DIR = os.path.join(ROOT, "data")
-DEFAULTS_DIR = os.path.join(ROOT, "defaults")
 LOG_DIR = os.path.join(ROOT, "logs")
 CONFIG_PATH = os.path.join(ROOT, "config.ini")
 CONFIG_EXAMPLE = os.path.join(ROOT, "config.example.ini")
@@ -489,6 +488,7 @@ LLAMA = Llama(CFG)
 
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 DATA_URL_RE = re.compile(r"^data:image/(png|jpeg|jpg|webp|gif);base64,(.+)$", re.S)
+DEFAULT_CHARACTER_IDS = ("meselo", "mira", "ada7")  # a régi verziók példakarakterei
 LEGACY_AVATAR_RE = re.compile(r"^/api/avatars/([A-Za-z0-9_-]{1,64})\.(png|jpg|webp|gif)")
 
 
@@ -552,20 +552,22 @@ class Store:
     def _avatar_path(self, cid: str) -> str:
         return os.path.join(self.avatars, self._fname("avatar", cid))
 
-    # --- kezdő karakterek
-    def seed_defaults(self) -> None:
-        src = os.path.join(DEFAULTS_DIR, "characters")
-        if not os.path.isdir(src):
-            return
-        now = int(time.time() * 1000)
-        for i, name in enumerate(sorted(os.listdir(src))):
-            if not name.endswith(".json"):
-                continue
-            c = vault.read_json(os.path.join(src, name))
-            if isinstance(c, dict):
-                cid = c.get("id") if ID_RE.match(str(c.get("id") or "")) else name[:-5]
-                c.setdefault("createdAt", now + i)
-                self.save_character(cid, c)
+    # --- a korábbi verziók példakaraktereinek eltávolítása
+    def remove_unused_defaults(self, force: bool = False) -> int:
+        """A régi példakarakterek (Mesélő, Mira, ADA-7) törlése – csak ha még nem beszélgettél velük."""
+        marker = os.path.join(self.root, ".defaults-removed")
+        if os.path.exists(marker) and not force:
+            return 0
+        n = 0
+        with self.lock:
+            used = {m.get("characterId") for m in self.list_chats()}
+            for cid in DEFAULT_CHARACTER_IDS:
+                if cid not in used and os.path.exists(self._char_path(cid)):
+                    self.delete_character(cid)
+                    n += 1
+            with open(marker, "w") as f:
+                f.write("1")
+        return n
 
     # --- karakterek
     def list_characters(self) -> list:
@@ -789,6 +791,7 @@ def user_store(uid: str, key: bytes) -> Store:
         st = _stores.get(uid)
         if st is None or st.key != key:
             st = Store(ACCOUNTS.user_dir(uid), key)
+            st.remove_unused_defaults()
             _stores[uid] = st
         return st
 
@@ -1341,8 +1344,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.send_json(400, {"error": str(e)})
                 st = user_store(u["id"], dk)
                 migrated = migrate_legacy(st)
-                if not migrated:
-                    st.seed_defaults()
+                if migrated:
+                    migrated["characters"] -= st.remove_unused_defaults(force=True)
                 SETUP["code"] = ""
             say(f"✓ Fiók létrehozva: {u['name']} (admin)", C_GREEN)
             return self.login_response(u, dk, {"migrated": migrated})
@@ -1420,7 +1423,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                               admin=bool(body.get("admin")))
                 except vault.AuthError as e:
                     return self.send_json(400, {"error": str(e)})
-                user_store(nu["id"], ndk).seed_defaults()
+                user_store(nu["id"], ndk)
                 say(f"✓ Új felhasználó: {nu['name']}", C_GREEN)
                 return self.send_json(200, ACCOUNTS.public(nu))
             if arg and method in ("PUT", "DELETE"):

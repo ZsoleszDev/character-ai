@@ -71,6 +71,8 @@ const ICONS = {
   key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L21 2M16 7l3 3M18.5 4.5l2 2"/>',
   users: '<path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>',
+  mood: '<circle cx="12" cy="12" r="10"/><path d="M8 14.5s1.5 2 4 2 4-2 4-2"/><path d="M9 9.5h.01M15 9.5h.01" stroke-width="2.6"/>',
+  down: '<path d="M12 5v14M5 12l7 7 7-7"/>',
 };
 
 function icon(name, cls = '') {
@@ -473,7 +475,15 @@ function viewHome() {
   const renderGrid = () => {
     const q = S.homeQuery.trim().toLowerCase();
     const list = S.chars.filter((c) => !q || [c.name, c.tagline, (c.tags || []).join(' ')].join(' ').toLowerCase().includes(q));
-    if (!S.chars.length) return grid.replaceChildren(h('div', { class: 'empty' }, t('home.empty')));
+    if (!S.chars.length) {
+      return grid.replaceChildren(h('div', { class: 'card empty-start' },
+        h('div', { class: 'logo big' }, '✦'),
+        h('h3', null, t('home.emptyTitle')),
+        h('p', { class: 'hint' }, t('home.empty')),
+        h('div', { class: 'row wrap center' },
+          h('button', { class: 'btn primary', onclick: () => go('#/edit/new') }, icon('sparkles'), t('home.emptyCreate')),
+          h('button', { class: 'btn ghost', onclick: () => fileInput.click() }, icon('upload'), t('home.import')))));
+    }
     if (!list.length) return grid.replaceChildren(h('div', { class: 'empty' }, t('home.noResults')));
     grid.replaceChildren(...list.map((c) => h('a', { class: 'char-card', href: '#/char/' + c.id },
       avatarEl(c, 'tile'),
@@ -781,10 +791,14 @@ async function viewChat(id) {
     topbar({ back: '#/char/' + c.id,
       left: h('a', { class: 'tb-char', href: '#/char/' + c.id }, avatarEl(c, 'sm'),
         h('div', { class: 'tb-title' }, h('div', { class: 'tb-name' }, c.name), h('div', { class: 'tb-sub' }, chat.title || c.tagline || ''))),
-      right: [langBadge, iconBtn('book', () => openMemory(chat), t('chat.memory')), iconBtn('more', () => chatMenu(chat, c), t('common.more'))] }),
+      right: [langBadge, iconBtn('mood', () => openStyle(chat), t('style.title')), iconBtn('book', () => openMemory(chat), t('chat.memory')),
+        iconBtn('more', () => chatMenu(chat, c), t('common.more'))] }),
     statusBanner(),
     h('div', { class: 'messages', id: 'msgs' }),
     h('div', { class: 'composer' },
+      h('button', { class: 'jump-btn', id: 'jumpBtn', type: 'button', hidden: true, title: t('chat.jump'),
+        onclick: () => { S.follow = true; const b = $('#msgs'); if (b) b.scrollTo({ top: b.scrollHeight, behavior: 'smooth' }); } }, icon('down')),
+      h('div', { class: 'mood-bar', id: 'moodBar', hidden: true }),
       h('div', { class: 'composer-inner' },
         input,
         h('button', { class: 'send-btn', id: 'sendBtn', type: 'button', onclick: onSend }))));
@@ -792,7 +806,9 @@ async function viewChat(id) {
   S.chat = chat;
   renderMessages();
   updateComposer();
+  updateMoodBar();
   autosize(input);
+  watchScroll($('#msgs'));
   scrollBottom(true);
   if (!isTouch) input.focus();
 
@@ -824,6 +840,7 @@ function chatMenu(chat, c) {
       await saveChat(chat);
       if (S.chat === chat) viewChat(chat.id);
     } },
+    { icon: 'mood', label: t('style.title'), onClick: () => openStyle(chat) },
     { icon: 'globe', label: `${t('chat.lang')}: ${chat.lang === 'en' ? 'English' : 'Magyar'}`, onClick: () => switchLang(chat) },
     { icon: 'settings', label: t('chat.settings'), onClick: () => go('#/settings') },
     { icon: 'user', label: t('chat.editChar'), onClick: () => go('#/edit/' + c.id) },
@@ -990,6 +1007,7 @@ async function branchFrom(chat, i) {
     ctxStart: Math.min(chat.ctxStart || 0, Math.max(0, messages.length - 1)),
     messages, createdAt: now, updatedAt: now, rev: 0,
     branchOf: { chatId: chat.id, title: chat.title || base, at: i },
+    style: chat.style ? JSON.parse(JSON.stringify(chat.style)) : undefined,
   };
   S.chatCache[nc.id] = nc;
   await saveChat(nc);
@@ -1016,10 +1034,40 @@ function updateComposer() {
   b.setAttribute('aria-label', b.title);
 }
 
-function nearBottom(box) { return box.scrollHeight - box.scrollTop - box.clientHeight < 140; }
+function nearBottom(box, px = 140) { return box.scrollHeight - box.scrollTop - box.clientHeight < px; }
 function scrollBottom(force = false) {
   const box = $('#msgs');
-  if (box && (force || nearBottom(box))) box.scrollTop = box.scrollHeight;
+  if (box && (force || nearBottom(box))) {
+    box.scrollTop = box.scrollHeight;
+    S.follow = true;
+  }
+  updateJump();
+}
+function updateJump() {
+  const box = $('#msgs'), btn = $('#jumpBtn');
+  if (box && btn) btn.hidden = nearBottom(box, 120);
+}
+/**
+ * Görgetés generálás közben: amíg a lista alján vagy, az új szöveget követjük; ha felfelé görgetsz,
+ * nem rántunk vissza (S.follow = false), amíg vissza nem érsz az aljára (vagy a ↓ gombra nem koppintasz).
+ */
+function watchScroll(box) {
+  if (!box) return;
+  S.follow = true;
+  S.touching = false;
+  let lastTop = box.scrollTop;
+  box.addEventListener('touchstart', () => { S.touching = true; }, { passive: true });
+  const release = () => { S.touching = false; if (nearBottom(box, 30)) S.follow = true; };
+  box.addEventListener('touchend', release, { passive: true });
+  box.addEventListener('touchcancel', release, { passive: true });
+  box.addEventListener('wheel', (e) => { if (e.deltaY < 0) S.follow = false; }, { passive: true });
+  box.addEventListener('scroll', () => {
+    const top = box.scrollTop;
+    if (top < lastTop - 2) S.follow = false; // felfelé görgettél
+    else if (nearBottom(box, 30)) S.follow = true; // visszaértél az aljára
+    lastTop = top;
+    updateJump();
+  }, { passive: true });
 }
 
 async function onSend() {
@@ -1077,7 +1125,7 @@ const LANGS = {
   hu: {
     name: 'Hungarian',
     rule: (u) => `The whole story is written in HUNGARIAN. Write every reply exclusively in natural, fluent, grammatically correct Hungarian – even if the character description, the examples or ${u}'s messages are in another language. Never switch to English or any other language (keep proper names as they are).\nFONTOS: Minden válaszodat kizárólag magyarul írd, természetes, igényes magyar nyelven.`,
-    reminder: (c, u) => `[Válaszolj magyarul, ${c} szerepében. Ne írj ${u} helyett.]`,
+    reminder: (c, u, hint) => `[Válaszolj magyarul, ${c} szerepében${hint ? ` (${hint})` : ''}. Ne írj ${u} helyett.]`,
     cont: (c, u) => `[Folytasd a történetet onnan, ahol abbamaradt: írd meg ${c} következő üzenetét, és vidd előre a jelenetet. Ne írj ${u} helyett. Magyarul válaszolj.]`,
     opening: (c, u, base, same) => base
       ? `[Kezdd el a történetet: írd meg ${c} nyitó üzenetét magyarul. Alapul ezt az eredeti nyitányt használd, ${same ? 'kisebb változtatásokkal, új megfogalmazásban' : 'természetes, igényes magyarsággal átültetve'}:\n"""\n${base}\n"""]`
@@ -1086,7 +1134,7 @@ const LANGS = {
   en: {
     name: 'English',
     rule: (u) => `The whole story is written in ENGLISH. Write every reply exclusively in natural, fluent English – even if the character description, the examples or ${u}'s messages are in another language (e.g. Hungarian). Never switch to another language.`,
-    reminder: (c, u) => `[Reply in English, as ${c}. Do not write for ${u}.]`,
+    reminder: (c, u, hint) => `[Reply in English, as ${c}${hint ? ` (${hint})` : ''}. Do not write for ${u}.]`,
     cont: (c, u) => `[Continue the story from where it left off: write ${c}'s next message and move the scene forward. Do not write for ${u}.]`,
     opening: (c, u, base, same) => base
       ? `[Begin the story: write ${c}'s opening message in English. Use this original opening as the basis, ${same ? 'reworded with small variations' : 'translated into natural, idiomatic English'}:\n"""\n${base}\n"""]`
@@ -1097,7 +1145,51 @@ const LENGTH_RULES = {
   short: 'Keep replies short: 1–2 short paragraphs (roughly 40–100 words).',
   medium: 'Keep replies medium length: 2–3 paragraphs (roughly 100–200 words).',
   long: 'Write long, rich replies: 3–5 paragraphs (roughly 200–400 words).',
+  xlong: 'Write very long, detailed replies: 5–8 paragraphs (roughly 400–700 words) with rich descriptions, inner thoughts and dialogue.',
 };
+const LENGTH_HINT = {
+  hu: { short: 'röviden', long: 'hosszan', xlong: 'nagyon hosszan, részletesen' },
+  en: { short: 'briefly', long: 'at length', xlong: 'very long and detailed' },
+};
+
+// Hangulatok / személyiség – a beszélgetés közben bármikor váltható (chat.style).
+const MOODS = [
+  { id: 'cheerful', e: '😊', hu: 'Vidám', en: 'Cheerful', p: 'cheerful, upbeat and optimistic – warm, light-hearted energy' },
+  { id: 'funny', e: '😂', hu: 'Vicces', en: 'Funny', p: 'funny and witty – jokes, playful teasing, comic situations, clever wordplay' },
+  { id: 'sad', e: '😢', hu: 'Szomorú', en: 'Sad', p: 'sad and melancholic – quiet, wistful, vulnerable' },
+  { id: 'emotional', e: '🥺', hu: 'Érzelmes', en: 'Emotional', p: 'deeply emotional and heartfelt – openly shows feelings, inner thoughts and tenderness' },
+  { id: 'romantic', e: '💕', hu: 'Romantikus', en: 'Romantic', p: 'romantic and affectionate – tender gestures, longing, warm closeness' },
+  { id: 'flirty', e: '😘', hu: 'Flörtölős', en: 'Flirty', p: 'flirty and teasing – playful compliments, charming innuendo' },
+  { id: 'dramatic', e: '🎭', hu: 'Drámai', en: 'Dramatic', p: 'dramatic and intense – high stakes, strong reactions, tension' },
+  { id: 'mysterious', e: '🌙', hu: 'Titokzatos', en: 'Mysterious', p: 'mysterious and enigmatic – hints, secrets, says less than they know' },
+  { id: 'adventurous', e: '⚔️', hu: 'Kalandos', en: 'Adventurous', p: 'adventurous and action-packed – fast pace, danger, bold decisions' },
+  { id: 'dark', e: '🖤', hu: 'Sötét', en: 'Dark', p: 'dark and brooding – grim atmosphere, moral ambiguity, gritty details' },
+  { id: 'scary', e: '👻', hu: 'Ijesztő', en: 'Scary', p: 'creepy and frightening – suspense, dread, horror atmosphere' },
+  { id: 'calm', e: '🍃', hu: 'Nyugodt', en: 'Calm', p: 'calm, gentle and soothing – slow pace, cozy details, kind words' },
+  { id: 'angry', e: '😠', hu: 'Ingerült', en: 'Angry', p: 'irritable and angry – short temper, sharp words, frustration' },
+  { id: 'shy', e: '😳', hu: 'Félénk', en: 'Shy', p: 'shy and nervous – hesitant speech, blushing, stammering' },
+  { id: 'sarcastic', e: '😏', hu: 'Szarkasztikus', en: 'Sarcastic', p: 'sarcastic and sassy – dry wit, ironic remarks, playful snark' },
+  { id: 'wise', e: '🦉', hu: 'Bölcs', en: 'Wise', p: 'wise and thoughtful – calm insight, meaningful advice, philosophical touches' },
+];
+const moodById = (id) => MOODS.find((m) => m.id === id);
+function chatStyle(chat) {
+  const s = (chat && chat.style) || {};
+  return {
+    moods: (Array.isArray(s.moods) ? s.moods : []).filter(moodById),
+    length: LENGTH_RULES[s.length] ? s.length : '',
+    custom: String(s.custom || '').trim(),
+  };
+}
+/** Rövid emlékeztető a hangulatról a kérés végére (a történet nyelvén), pl. "hangulat: vidám, vicces; hosszan". */
+function styleHint(chat, lang) {
+  const st = chatStyle(chat);
+  const bits = [];
+  if (st.moods.length) bits.push((lang === 'en' ? 'mood: ' : 'hangulat: ') + st.moods.map((id) => moodById(id)[lang === 'en' ? 'en' : 'hu'].toLowerCase()).join(', '));
+  const lh = (LENGTH_HINT[lang] || LENGTH_HINT.hu)[st.length];
+  if (lh) bits.push(lh);
+  if (st.custom && st.custom.length <= 140) bits.push(st.custom);
+  return bits.join('; ');
+}
 
 function buildSystemPrompt(chat, c) {
   const L = LANGS[chat.lang] || LANGS.hu;
@@ -1117,8 +1209,16 @@ function buildSystemPrompt(chat, c) {
     '- Be vivid and immersive: sensory details, emotions, body language. Show, don\'t tell.',
     `- Be proactive: move the story forward with new events, twists and choices, and react meaningfully to ${u}. Never repeat earlier sentences or phrases.`,
     `- Text in (parentheses) or starting with "OOC:" from ${u} is an out-of-character note: follow it.`,
-    `- ${LENGTH_RULES[S.settings.length] || LENGTH_RULES.medium}`].join('\n'));
+    `- ${LENGTH_RULES[chatStyle(chat).length || S.settings.length] || LENGTH_RULES.medium}`].join('\n'));
   if ((S.settings.customPrompt || '').trim()) parts.push(`## Extra instructions\n${M(S.settings.customPrompt)}`);
+  const st = chatStyle(chat);
+  if (st.moods.length || st.custom) {
+    const lines = [`## Current mood & style (IMPORTANT – chosen by ${u} during the story; from now on it overrides the usual tone, even if earlier replies sounded different)`];
+    if (st.moods.length) lines.push(`- ${c.name}'s current mood and the tone of the writing: ${st.moods.map((id) => moodById(id).p).join('; ')}.`);
+    if (st.custom) lines.push(`- ${M(st.custom)}`);
+    lines.push(`- Make this clearly felt in ${c.name}'s words, actions and in the narration, while staying true to ${c.name}'s core identity and the story so far.`);
+    parts.push(lines.join('\n'));
+  }
   parts.push(`## Language\n${L.rule(u)}`);
   return parts.join('\n\n');
 }
@@ -1146,14 +1246,18 @@ function buildRequest(chat, c, history, instruction) {
   const g = S.settings.gen;
   const sys = buildSystemPrompt(chat, c);
   const msgs = history.map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: macros(msgText(m), c) }));
-  const budget = Math.max(512, ctxSize() - g.max_tokens - estTokens(sys, lang) - (instruction ? estTokens(instruction, lang) : 0) - 160);
+  const hint = styleHint(chat, lang);
+  if (instruction && hint) instruction = instruction.replace(/\]\s*$/, ` (${lang === 'en' ? 'Mood and style' : 'Hangulat és stílus'}: ${hint})]`);
+  const lenKey = chatStyle(chat).length || S.settings.length;
+  const maxTok = lenKey === 'xlong' ? Math.max(g.max_tokens, 1800) : lenKey === 'long' ? Math.max(g.max_tokens, 1024) : g.max_tokens;
+  const budget = Math.max(512, ctxSize() - maxTok - estTokens(sys, lang) - (instruction ? estTokens(instruction, lang) : 0) - 160);
   const start = fitStart(chat, msgs, budget, lang);
   chat.ctxStart = start;
   const sent = msgs.slice(start);
   if (instruction) sent.push({ role: 'user', content: instruction });
   else if (sent.length && sent[sent.length - 1].role === 'user') {
     const last = sent[sent.length - 1];
-    sent[sent.length - 1] = { role: 'user', content: `${last.content}\n\n${L.reminder(c.name, u)}` };
+    sent[sent.length - 1] = { role: 'user', content: `${last.content}\n\n${L.reminder(c.name, u, hint)}` };
   }
   const messages = [{ role: 'system', content: sys }, ...sent];
   const body = {
@@ -1172,7 +1276,7 @@ function buildRequest(chat, c, history, instruction) {
     dry_allowed_length: 2,
     xtc_probability: g.xtc_probability,
     xtc_threshold: g.xtc_threshold,
-    max_tokens: g.max_tokens,
+    max_tokens: maxTok,
     stop: [`\n${u}:`, `\n**${u}:**`, `\n${u} :`],
     chat_template_kwargs: { enable_thinking: !!S.settings.thinking },
   };
@@ -1283,9 +1387,10 @@ async function generate(chat, mode) {
     const el = document.querySelector(`#m-${target.id} .text`);
     if (!el) return;
     const box = $('#msgs');
-    const stick = box && nearBottom(box);
     paintText(el, target, true, c);
-    if (stick) box.scrollTop = box.scrollHeight;
+    // Csak akkor követjük az új szöveget, ha alul vagy, és épp nem görgetsz az ujjaddal.
+    if (box && S.follow && !S.touching) box.scrollTop = box.scrollHeight;
+    else updateJump();
   };
   try {
     const r = await xfetch('/api/llm/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req.body), signal: ac.signal });
@@ -1326,9 +1431,79 @@ async function generate(chat, mode) {
     S.cpt[lang] = clamp(0.6 * cpt(lang) + 0.4 * measured, 1.8, 6);
     store.set('cpt', S.cpt);
   }
-  if (S.chat === chat) { renderMessages(); updateComposer(); scrollBottom(); }
+  if (S.chat === chat) {
+    const box = $('#msgs');
+    const top = box ? box.scrollTop : 0;
+    renderMessages();
+    updateComposer();
+    if (box) box.scrollTop = S.follow ? box.scrollHeight : top; // ne ugorjon a képernyő
+    updateJump();
+  }
   await saveChat(chat);
   if (final && S.settings.autoMemory) autoMemory(chat, c);
+}
+
+// ---------------------------------------------------------------- hangulat és stílus
+
+function updateMoodBar() {
+  const el = $('#moodBar');
+  const chat = S.chat;
+  if (!el || !chat) return;
+  const st = chatStyle(chat);
+  const label = (m) => `${m.e} ${UI_LANG === 'en' ? m.en : m.hu}`;
+  const parts = [...st.moods.map((id) => label(moodById(id))),
+    st.length ? t('set.len.' + st.length) : null, st.custom ? t('style.customShort') : null].filter(Boolean);
+  el.hidden = !parts.length;
+  el.replaceChildren(...(parts.length ? [
+    h('button', { class: 'mood-pill', type: 'button', onclick: () => openStyle(chat) }, h('span', null, parts.join(' · '))),
+    iconBtn('x', async () => {
+      chat.style = { moods: [], length: '', custom: '' };
+      updateMoodBar();
+      toast(t('style.cleared'));
+      await saveChat(chat);
+    }, t('style.reset')),
+  ] : []));
+}
+
+function openStyle(chat) {
+  const st = chatStyle(chat);
+  let moods = [...st.moods];
+  let length = st.length;
+  const chips = h('div', { class: 'mood-grid' });
+  const renderChips = () => chips.replaceChildren(...MOODS.map((m) => h('button', {
+    type: 'button', class: 'mood-chip' + (moods.includes(m.id) ? ' on' : ''), 'aria-pressed': String(moods.includes(m.id)),
+    onclick: () => { moods = moods.includes(m.id) ? moods.filter((x) => x !== m.id) : [...moods, m.id]; renderChips(); },
+  }, h('span', { class: 'emo' }, m.e), h('span', null, UI_LANG === 'en' ? m.en : m.hu))));
+  renderChips();
+  const lenSeg = segmented([{ v: '', label: t('style.lenDefault') }, ...['short', 'medium', 'long', 'xlong'].map((v) => ({ v, label: t('set.len.' + v) }))],
+    length, (v) => { length = v; });
+  const custom = h('textarea', { class: 'input', rows: 2, value: st.custom, placeholder: t('style.customPh') });
+  const apply = async (regen) => {
+    chat.style = { moods, length, custom: custom.value.trim() };
+    s.close();
+    if (S.chat === chat) updateMoodBar();
+    const active = moods.length || length || custom.value.trim();
+    toast(active ? t('style.applied') : t('style.cleared'));
+    await saveChat(chat);
+    if (regen) generate(chat, 'regen');
+  };
+  const last = chat.messages[chat.messages.length - 1];
+  const canRegen = last && last.role === 'assistant' && !S.gen && chat.messages.length > 1;
+  const s = sheet({
+    title: t('style.title'),
+    cls: 'style-sheet',
+    body: h('div', { class: 'col gap' },
+      h('p', { class: 'hint' }, t('style.hint')),
+      field(t('style.mood'), chips),
+      field(t('style.length'), lenSeg),
+      field(t('style.custom'), custom)),
+    actions: [
+      h('button', { class: 'btn ghost', onclick: () => { moods = []; length = ''; custom.value = ''; apply(false); } }, t('style.reset')),
+      canRegen ? h('button', { class: 'btn ghost', onclick: () => apply(true) }, icon('refresh'), h('span', null, t('style.applyRegen'))) : null,
+      h('button', { class: 'btn primary', onclick: () => apply(false) }, t('common.save')),
+    ].filter(Boolean),
+  });
+  setTimeout(() => autosize(custom, 0.25), 0);
 }
 
 // ---------------------------------------------------------------- memória / összefoglalás
@@ -2067,7 +2242,7 @@ document.addEventListener('visibilitychange', async () => {
 if (window.visualViewport) {
   const setVh = () => {
     document.documentElement.style.setProperty('--vvh', window.visualViewport.height + 'px');
-    if ($('#app').dataset.view === 'chat') scrollBottom();
+    if ($('#app').dataset.view === 'chat' && S.follow) scrollBottom(true); // pl. kinyílt a billentyűzet
   };
   window.visualViewport.addEventListener('resize', setVh);
   setVh();
