@@ -4,3 +4,6 @@ logs/
 config.ini
 __pycache__/
 *.pyc
+
+# Kiadási csomag (git archive-ból készül)
+meselo*.zip
